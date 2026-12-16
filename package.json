@@ -1,0 +1,21 @@
+{
+  "name": "@seckit/client-side-security-rules",
+  "version": "1.0.0",
+  "description": "Zero-dependency client-side security rules for redacting API keys, stripping hidden Unicode payloads, and auditing prompts.",
+  "type": "module",
+  "main": "./src/index.js",
+  "homepage": "https://seckit.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mijzy/client-side-security-rules.git"
+  },
+  "keywords": [
+    "ai-security",
+    "prompt-injection",
+    "llm-privacy",
+    "secret-scanner",
+    "devsecops",
+    "client-side"
+  ],
+  "license": "MIT"
+}
