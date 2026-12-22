@@ -42,44 +42,44 @@ const STRONG_REFERRER_POLICIES = new Set([
   "strict-origin-when-cross-origin",
 ]);
 
-function normalizeHeaderMap(
+function normalizeHeaderListMap(
   record: Record<string, unknown>
-): Map<string, string> {
-  const map = new Map<string, string>();
+): Map<string, string[]> {
+  const map = new Map<string, string[]>();
   for (const [rawKey, rawVal] of Object.entries(record)) {
     const key = rawKey.trim().toLowerCase();
     if (!key) continue;
+    const list = map.get(key) ?? [];
     if (Array.isArray(rawVal)) {
-      const joined = rawVal
-        .map((v) => String(v ?? "").trim())
-        .filter(Boolean)
-        .join(", ");
-      if (joined) map.set(key, joined);
+      for (const v of rawVal) {
+        const val = String(v ?? "").trim();
+        if (val) list.push(val);
+      }
     } else if (rawVal !== null && rawVal !== undefined) {
       const val = String(rawVal).trim();
-      if (val) map.set(key, val);
+      if (val) list.push(val);
+    }
+    if (list.length > 0) {
+      map.set(key, list);
     }
   }
   return map;
 }
 
 /**
- * Parses raw HTTP response headers from:
- * - A JSON object string (e.g. '{"strict-transport-security": "..."}')
- * - `curl -I` / raw HTTP response output (uses the final response block if redirects exist)
- * - Plain `Header-Name: value` lines
- * - A plain JS record object
+ * Parses raw HTTP response headers while preserving repeated headers
+ * (such as multiple `Content-Security-Policy` headers) as separate list entries.
  */
-export function parseRawHeaders(
+export function parseRawHeaderLists(
   input: string | Record<string, string | string[] | undefined>
-): Map<string, string> {
+): Map<string, string[]> {
   if (typeof input !== "string") {
-    return normalizeHeaderMap(input ?? {});
+    return normalizeHeaderListMap(input ?? {});
   }
 
   const cleaned = input.replace(/^\uFEFF/, "").trim();
   if (!cleaned) {
-    return new Map<string, string>();
+    return new Map<string, string[]>();
   }
 
   // 1. Try JSON object input
@@ -87,25 +87,25 @@ export function parseRawHeaders(
     try {
       const parsed: unknown = JSON.parse(cleaned);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return normalizeHeaderMap(parsed as Record<string, unknown>);
+        return normalizeHeaderListMap(parsed as Record<string, unknown>);
       }
     } catch {
       // Fall through to line-based parsing
     }
   }
 
-  // 2. Parse raw HTTP / curl -I / key-value text.
+  // 2. Parse raw HTTP / curl GET headers / key-value text.
   // If multiple HTTP response blocks exist (e.g. 301 -> 200), keep the last non-empty block.
   const lines = cleaned.split(/\r?\n/);
-  const blocks: Map<string, string>[] = [];
-  let current = new Map<string, string>();
+  const blocks: Map<string, string[]>[] = [];
+  let current = new Map<string, string[]>();
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) {
       if (current.size > 0) {
         blocks.push(current);
-        current = new Map<string, string>();
+        current = new Map<string, string[]>();
       }
       continue;
     }
@@ -115,7 +115,7 @@ export function parseRawHeaders(
     if (/^HTTP\/\d(?:\.\d)?\s+\d{3}\b/i.test(line)) {
       if (current.size > 0) {
         blocks.push(current);
-        current = new Map<string, string>();
+        current = new Map<string, string[]>();
       }
       continue;
     }
@@ -127,15 +127,49 @@ export function parseRawHeaders(
     const value = line.slice(colonIdx + 1).trim();
     if (!/^[a-z0-9-]+$/.test(name) || !value) continue;
 
-    const existing = current.get(name);
-    current.set(name, existing ? `${existing}, ${value}` : value);
+    const existing = current.get(name) ?? [];
+    existing.push(value);
+    current.set(name, existing);
   }
 
   if (current.size > 0) {
     blocks.push(current);
   }
 
-  return blocks.length > 0 ? blocks[blocks.length - 1] : new Map<string, string>();
+  return blocks.length > 0 ? blocks[blocks.length - 1] : new Map<string, string[]>();
+}
+
+/**
+ * Parses raw HTTP response headers into a single-string map (joining repeated headers with ", ").
+ */
+export function parseRawHeaders(
+  input: string | Record<string, string | string[] | undefined>
+): Map<string, string> {
+  const lists = parseRawHeaderLists(input);
+  const map = new Map<string, string>();
+  for (const [key, values] of lists.entries()) {
+    map.set(key, values.join(", "));
+  }
+  return map;
+}
+
+function parseCspDirectives(policy: string): Map<string, string[]> {
+  const directives = new Map<string, string[]>();
+  for (const rawPart of policy.split(";")) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const tokens = part.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    const name = tokens[0].toLowerCase();
+    if (!directives.has(name)) {
+      directives.set(name, tokens.slice(1));
+    }
+  }
+  return directives;
+}
+
+function hasCspNonceOrHash(tokens: string[]): boolean {
+  return tokens.some((t) => /^'(?:nonce-|sha256-|sha384-|sha512-)/i.test(t.trim()));
 }
 
 function scoreToGrade(score: number): SecurityGrade {
@@ -153,7 +187,11 @@ function scoreToGrade(score: number): SecurityGrade {
 export function auditHttpHeaders(
   input: string | Record<string, string | string[] | undefined>
 ): HeaderAuditReport {
-  const headers = parseRawHeaders(input);
+  const headerLists = parseRawHeaderLists(input);
+  const headers = new Map<string, string>();
+  for (const [key, values] of headerLists.entries()) {
+    headers.set(key, values.join(", "));
+  }
   const findings: HeaderAuditFinding[] = [];
   const maxScore = 100;
 
@@ -219,10 +257,17 @@ export function auditHttpHeaders(
     }
   }
 
-  // 2. Content-Security-Policy (25 pts)
-  const csp = headers.get("content-security-policy") ?? null;
-  const hasCspFrameAncestors = Boolean(csp && /\bframe-ancestors\b/i.test(csp));
-  if (!csp) {
+  // 2. Content-Security-Policy (25 pts) — evaluate repeated CSP headers independently
+  const cspPolicies = headerLists.get("content-security-policy") ?? [];
+  const parsedCspPolicies = cspPolicies.map((raw, idx) => ({
+    index: idx + 1,
+    raw,
+    directives: parseCspDirectives(raw),
+  }));
+  const hasCspFrameAncestors = parsedCspPolicies.some((p) =>
+    p.directives.has("frame-ancestors")
+  );
+  if (parsedCspPolicies.length === 0) {
     findings.push({
       id: "csp-missing",
       header: "Content-Security-Policy",
@@ -233,30 +278,56 @@ export function auditHttpHeaders(
         "Define a strict CSP starting with `default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`, and roll out via `Content-Security-Policy-Report-Only` before enforcing.",
     });
   } else {
-    const hasUnsafeEval = /'unsafe-eval'/i.test(csp);
-    const hasWildcardScript = /(?:default-src|script-src)\s+[^;]*\*/i.test(csp);
-    const hasUnsafeInlineScript =
-      /(?:default-src|script-src)\s+[^;]*'unsafe-inline'/i.test(csp) &&
-      !/'(?:nonce-|sha256-|sha384-|sha512-)/i.test(csp);
+    const weakPolicies: typeof parsedCspPolicies = [];
+    const unsafeInlinePolicies: typeof parsedCspPolicies = [];
 
-    if (hasUnsafeEval || hasWildcardScript) {
+    for (const policy of parsedCspPolicies) {
+      const defaultSrc = policy.directives.get("default-src");
+      const scriptSrc = policy.directives.get("script-src");
+      const effectiveScript = scriptSrc ?? defaultSrc ?? [];
+
+      const hasUnsafeEval = effectiveScript.some(
+        (t) => t.toLowerCase() === "'unsafe-eval'"
+      );
+      const hasWildcardScript =
+        (scriptSrc?.some((t) => t === "*") ?? false) ||
+        (defaultSrc?.some((t) => t === "*") ?? false);
+      const hasUnsafeInlineScript =
+        effectiveScript.some((t) => t.toLowerCase() === "'unsafe-inline'") &&
+        !hasCspNonceOrHash(effectiveScript);
+
+      if (hasUnsafeEval || hasWildcardScript) {
+        weakPolicies.push(policy);
+      } else if (hasUnsafeInlineScript) {
+        unsafeInlinePolicies.push(policy);
+      }
+    }
+
+    const multi = parsedCspPolicies.length > 1;
+    if (weakPolicies.length > 0) {
       score += 5;
+      const label = multi
+        ? `CSP policy #${weakPolicies.map((p) => p.index).join(", #")}`
+        : "CSP";
       findings.push({
         id: "csp-weak-directive",
         header: "Content-Security-Policy",
         severity: "HIGH",
-        value: csp,
-        message: "CSP permits `'unsafe-eval'` or wildcard (`*`) script/default sources, weakening XSS protection.",
+        value: weakPolicies.map((p) => p.raw).join(" | "),
+        message: `${label} permits \`'unsafe-eval'\` or wildcard (\`*\`) script/default sources, weakening XSS protection.`,
         remediation: "Remove `'unsafe-eval'` and wildcard `*` from `default-src`/`script-src`; use explicit origins or nonces.",
       });
-    } else if (hasUnsafeInlineScript) {
+    } else if (unsafeInlinePolicies.length > 0) {
       score += 15;
+      const label = multi
+        ? `CSP policy #${unsafeInlinePolicies.map((p) => p.index).join(", #")}`
+        : "CSP";
       findings.push({
         id: "csp-unsafe-inline",
         header: "Content-Security-Policy",
         severity: "MEDIUM",
-        value: csp,
-        message: "CSP allows `'unsafe-inline'` in `script-src`/`default-src` without nonce or hash restrictions.",
+        value: unsafeInlinePolicies.map((p) => p.raw).join(" | "),
+        message: `${label} allows \`'unsafe-inline'\` in \`script-src\`/\`default-src\` without nonce or hash restrictions.`,
         remediation: "Replace `'unsafe-inline'` with per-request nonces (`'nonce-...'`) or SHA-256 script hashes.",
       });
     } else {

@@ -39,10 +39,10 @@ const SEVERITY_RANK: Record<CspCorsSeverity, number> = {
 const KNOWN_CSP_DIRECTIVE_REGEX =
   /\b(?:default-src|script-src|style-src|img-src|connect-src|font-src|object-src|media-src|frame-src|frame-ancestors|base-uri|form-action|upgrade-insecure-requests)\b/i;
 
-function normalizeHeaderMap(
+function normalizeHeaderListMap(
   record: Record<string, unknown>
-): Map<string, string> {
-  const map = new Map<string, string>();
+): Map<string, string[]> {
+  const map = new Map<string, string[]>();
   for (const [rawKey, rawVal] of Object.entries(record)) {
     const key = rawKey.trim().toLowerCase();
     if (!key) continue;
@@ -55,36 +55,37 @@ function normalizeHeaderMap(
         ? "access-control-allow-credentials"
         : key;
 
+    const list = map.get(normalizedKey) ?? [];
     if (Array.isArray(rawVal)) {
-      const joined = rawVal
-        .map((v) => String(v ?? "").trim())
-        .filter(Boolean)
-        .join(", ");
-      if (joined) map.set(normalizedKey, joined);
+      for (const v of rawVal) {
+        const val = String(v ?? "").trim();
+        if (val) list.push(val);
+      }
     } else if (rawVal !== null && rawVal !== undefined) {
       const val = String(rawVal).trim();
-      if (val) map.set(normalizedKey, val);
+      if (val) list.push(val);
+    }
+    if (list.length > 0) {
+      map.set(normalizedKey, list);
     }
   }
   return map;
 }
 
 /**
- * Parses CSP/CORS input from:
- * - A JSON object string or plain record
- * - Raw HTTP response headers (`curl -I` or `Header: value` lines)
- * - A bare CSP policy string (e.g. `default-src 'self'; object-src 'none'`)
+ * Parses CSP/CORS input while preserving repeated `Content-Security-Policy` headers
+ * as separate policies rather than overwriting or naively merging them.
  */
-export function parseCspCorsHeaders(
+export function parseCspCorsHeaderLists(
   input: string | Record<string, string | string[] | undefined>
-): Map<string, string> {
+): Map<string, string[]> {
   if (typeof input !== "string") {
-    return normalizeHeaderMap(input ?? {});
+    return normalizeHeaderListMap(input ?? {});
   }
 
   const cleaned = input.replace(/^\uFEFF/, "").trim();
   if (!cleaned) {
-    return new Map<string, string>();
+    return new Map<string, string[]>();
   }
 
   // 1. Try JSON object input
@@ -92,7 +93,7 @@ export function parseCspCorsHeaders(
     try {
       const parsed: unknown = JSON.parse(cleaned);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return normalizeHeaderMap(parsed as Record<string, unknown>);
+        return normalizeHeaderListMap(parsed as Record<string, unknown>);
       }
     } catch {
       // Fall through to header/CSP string parsing
@@ -101,15 +102,15 @@ export function parseCspCorsHeaders(
 
   // 2. Parse HTTP header lines (keep last non-empty block if multiple responses exist)
   const lines = cleaned.split(/\r?\n/);
-  const blocks: Map<string, string>[] = [];
-  let current = new Map<string, string>();
+  const blocks: Map<string, string[]>[] = [];
+  let current = new Map<string, string[]>();
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) {
       if (current.size > 0) {
         blocks.push(current);
-        current = new Map<string, string>();
+        current = new Map<string, string[]>();
       }
       continue;
     }
@@ -118,7 +119,7 @@ export function parseCspCorsHeaders(
     if (/^HTTP\/\d(?:\.\d)?\s+\d{3}\b/i.test(line)) {
       if (current.size > 0) {
         blocks.push(current);
-        current = new Map<string, string>();
+        current = new Map<string, string[]>();
       }
       continue;
     }
@@ -130,9 +131,9 @@ export function parseCspCorsHeaders(
     const value = line.slice(colonIdx + 1).trim();
     if (!/^[a-z0-9-]+$/.test(name) || !value) continue;
 
-    const existing = current.get(name);
-    const sep = name === "content-security-policy" ? "; " : ", ";
-    current.set(name, existing ? `${existing}${sep}${value}` : value);
+    const existing = current.get(name) ?? [];
+    existing.push(value);
+    current.set(name, existing);
   }
 
   if (current.size > 0) {
@@ -140,14 +141,28 @@ export function parseCspCorsHeaders(
   }
 
   const headerMap =
-    blocks.length > 0 ? blocks[blocks.length - 1] : new Map<string, string>();
+    blocks.length > 0 ? blocks[blocks.length - 1] : new Map<string, string[]>();
 
   // 3. Fallback: bare CSP policy string without a "Content-Security-Policy:" prefix
   if (headerMap.size === 0 && KNOWN_CSP_DIRECTIVE_REGEX.test(cleaned)) {
-    headerMap.set("content-security-policy", cleaned.replace(/\r?\n/g, " "));
+    headerMap.set("content-security-policy", [cleaned.replace(/\r?\n/g, " ")]);
   }
 
   return headerMap;
+}
+
+/**
+ * Parses CSP/CORS input into a single-string map for backwards compatibility.
+ */
+export function parseCspCorsHeaders(
+  input: string | Record<string, string | string[] | undefined>
+): Map<string, string> {
+  const lists = parseCspCorsHeaderLists(input);
+  const map = new Map<string, string>();
+  for (const [key, values] of lists.entries()) {
+    map.set(key, values.join(key === "content-security-policy" ? "; " : ", "));
+  }
+  return map;
 }
 
 function parseCspDirectives(cspValue: string): Map<string, string[]> {
@@ -188,13 +203,13 @@ function scoreToGrade(score: number): SecurityGrade {
 export function auditCspCors(
   input: string | Record<string, string | string[] | undefined>
 ): CspCorsAuditReport {
-  const headers = parseCspCorsHeaders(input);
-  const cspValue = headers.get("content-security-policy") ?? null;
-  const acao = headers.get("access-control-allow-origin") ?? null;
-  const acac = headers.get("access-control-allow-credentials") ?? null;
-  const vary = headers.get("vary") ?? null;
+  const headerLists = parseCspCorsHeaderLists(input);
+  const cspPolicies = headerLists.get("content-security-policy") ?? [];
+  const acao = headerLists.get("access-control-allow-origin")?.join(", ") ?? null;
+  const acac = headerLists.get("access-control-allow-credentials")?.join(", ") ?? null;
+  const vary = headerLists.get("vary")?.join(", ") ?? null;
 
-  const hasCsp = Boolean(cspValue);
+  const hasCsp = cspPolicies.length > 0;
   const hasCors = Boolean(acao || acac);
   const findings: CspCorsFinding[] = [];
   const maxScore = 100;
@@ -214,24 +229,28 @@ export function auditCspCors(
   let score = 100;
 
   // ============================================================================
-  // CSP Checks
+  // CSP Checks (evaluate repeated CSP headers as independent policies)
   // ============================================================================
-  if (cspValue) {
-    const directives = parseCspDirectives(cspValue);
-    const defaultSrc = directives.get("default-src");
-    const scriptSrc = directives.get("script-src");
-    const styleSrc = directives.get("style-src");
-    const objectSrc = directives.get("object-src");
-    const baseUri = directives.get("base-uri");
+  if (cspPolicies.length > 0) {
+    const parsedPolicies = cspPolicies.map((raw, idx) => ({
+      index: idx + 1,
+      raw,
+      directives: parseCspDirectives(raw),
+    }));
+    const multi = parsedPolicies.length > 1;
 
-    const effectiveScriptTokens = scriptSrc ?? defaultSrc ?? [];
-    const defaultIsNone =
-      Boolean(defaultSrc) &&
-      defaultSrc!.length === 1 &&
-      defaultSrc![0].toLowerCase() === "'none'";
+    const anyDefaultSrc = parsedPolicies.some((p) => p.directives.has("default-src"));
+    const anyObjectSrcNone = parsedPolicies.some((p) => {
+      const obj = p.directives.get("object-src");
+      const def = p.directives.get("default-src");
+      const objNone = Boolean(obj && obj.length === 1 && obj[0].toLowerCase() === "'none'");
+      const defNone = Boolean(def && def.length === 1 && def[0].toLowerCase() === "'none'");
+      return objNone || defNone;
+    });
+    const anyBaseUri = parsedPolicies.some((p) => p.directives.has("base-uri"));
 
-    // 1. Missing default-src
-    if (!defaultSrc) {
+    // 1. Missing default-src across all CSP policies
+    if (!anyDefaultSrc) {
       score -= 20;
       findings.push({
         id: "csp-missing-default-src",
@@ -242,70 +261,91 @@ export function auditCspCors(
       });
     }
 
-    // 2. Wildcard * in script-src or default-src
-    const hasWildcardScript =
-      (scriptSrc?.some((t) => t === "*") ?? false) ||
-      (defaultSrc?.some((t) => t === "*") ?? false);
-    if (hasWildcardScript) {
+    // 2-4. Per-policy unsafe directive checks
+    const wildcardIdx: number[] = [];
+    const unsafeEvalIdx: number[] = [];
+    const unsafeInlineScriptIdx: number[] = [];
+    const unsafeInlineStyleIdx: number[] = [];
+
+    for (const p of parsedPolicies) {
+      const defaultSrc = p.directives.get("default-src");
+      const scriptSrc = p.directives.get("script-src");
+      const styleSrc = p.directives.get("style-src");
+      const effectiveScriptTokens = scriptSrc ?? defaultSrc ?? [];
+
+      if (
+        (scriptSrc?.some((t) => t === "*") ?? false) ||
+        (defaultSrc?.some((t) => t === "*") ?? false)
+      ) {
+        wildcardIdx.push(p.index);
+      }
+
+      if (effectiveScriptTokens.some((t) => t.toLowerCase() === "'unsafe-eval'")) {
+        unsafeEvalIdx.push(p.index);
+      }
+
+      if (
+        effectiveScriptTokens.some((t) => t.toLowerCase() === "'unsafe-inline'") &&
+        !hasNonceOrHash(effectiveScriptTokens)
+      ) {
+        unsafeInlineScriptIdx.push(p.index);
+      } else if (
+        styleSrc &&
+        styleSrc.some((t) => t.toLowerCase() === "'unsafe-inline'") &&
+        !hasNonceOrHash(styleSrc)
+      ) {
+        unsafeInlineStyleIdx.push(p.index);
+      }
+    }
+
+    if (wildcardIdx.length > 0) {
       score -= 25;
+      const label = multi ? `CSP policy #${wildcardIdx.join(", #")}` : "CSP";
       findings.push({
         id: "csp-wildcard-script",
         scope: "CSP",
         severity: "CRITICAL",
-        message: "CSP contains wildcard `*` in `script-src` or `default-src`, allowing scripts from any origin.",
+        message: `${label} contains wildcard \`*\` in \`script-src\` or \`default-src\`, allowing scripts from any origin.`,
         remediation: "Replace `*` with explicit trusted origins, `'self'`, or cryptographic nonces/hashes.",
       });
     }
 
-    // 3. 'unsafe-eval' in script-src / default-src
-    const hasUnsafeEval = effectiveScriptTokens.some(
-      (t) => t.toLowerCase() === "'unsafe-eval'"
-    );
-    if (hasUnsafeEval) {
+    if (unsafeEvalIdx.length > 0) {
       score -= 20;
+      const label = multi ? `CSP policy #${unsafeEvalIdx.join(", #")}` : "CSP";
       findings.push({
         id: "csp-unsafe-eval",
         scope: "CSP",
         severity: "HIGH",
-        message: "CSP allows `'unsafe-eval'`, permitting dynamic code execution via eval()/Function().",
+        message: `${label} allows \`'unsafe-eval'\`, permitting dynamic code execution via eval()/Function().`,
         remediation: "Remove `'unsafe-eval'` from `script-src` and `default-src`.",
       });
     }
 
-    // 4. 'unsafe-inline' in script-src / default-src (without nonce/hash)
-    const hasUnsafeInlineScript =
-      effectiveScriptTokens.some((t) => t.toLowerCase() === "'unsafe-inline'") &&
-      !hasNonceOrHash(effectiveScriptTokens);
-    if (hasUnsafeInlineScript) {
+    if (unsafeInlineScriptIdx.length > 0) {
       score -= 20;
+      const label = multi ? `CSP policy #${unsafeInlineScriptIdx.join(", #")}` : "CSP";
       findings.push({
         id: "csp-unsafe-inline",
         scope: "CSP",
         severity: "HIGH",
-        message: "CSP allows `'unsafe-inline'` for scripts without a nonce or SHA hash, leaving XSS vectors open.",
+        message: `${label} allows \`'unsafe-inline'\` for scripts without a nonce or SHA hash, leaving XSS vectors open.`,
         remediation: "Remove `'unsafe-inline'` and use per-request `'nonce-...'` or SHA-256 hashes for inline scripts.",
       });
-    } else if (
-      styleSrc &&
-      styleSrc.some((t) => t.toLowerCase() === "'unsafe-inline'") &&
-      !hasNonceOrHash(styleSrc)
-    ) {
+    } else if (unsafeInlineStyleIdx.length > 0) {
       score -= 5;
+      const label = multi ? `CSP policy #${unsafeInlineStyleIdx.join(", #")}` : "CSP";
       findings.push({
         id: "csp-style-unsafe-inline",
         scope: "CSP",
         severity: "LOW",
-        message: "CSP `style-src` allows `'unsafe-inline'` without nonces or hashes.",
+        message: `${label} \`style-src\` allows \`'unsafe-inline'\` without nonces or hashes.`,
         remediation: "Consider replacing `'unsafe-inline'` in `style-src` with nonces or external stylesheets.",
       });
     }
 
-    // 5. Missing object-src 'none'
-    const hasObjectSrcNone =
-      Boolean(objectSrc) &&
-      objectSrc!.length === 1 &&
-      objectSrc![0].toLowerCase() === "'none'";
-    if (!hasObjectSrcNone && !defaultIsNone) {
+    // 5. Missing object-src 'none' across all CSP policies
+    if (!anyObjectSrcNone) {
       score -= 10;
       findings.push({
         id: "csp-missing-object-src-none",
@@ -316,8 +356,8 @@ export function auditCspCors(
       });
     }
 
-    // 6. Missing base-uri
-    if (!baseUri) {
+    // 6. Missing base-uri across all CSP policies
+    if (!anyBaseUri) {
       score -= 10;
       findings.push({
         id: "csp-missing-base-uri",
