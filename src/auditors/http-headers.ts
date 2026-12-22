@@ -374,7 +374,8 @@ export function auditHttpHeaders(
       severity: "LOW",
       value: null,
       message: "Missing Cross-Origin-Opener-Policy (COOP) header; browsing context is not isolated from cross-origin popups.",
-      remediation: "Add `Cross-Origin-Opener-Policy: same-origin` (or `same-origin-allow-popups` if OAuth/payment popups are needed).",
+      remediation:
+        "Add `Cross-Origin-Opener-Policy: same-origin-allow-popups` as a safe default; strict `same-origin` can break OAuth popups and payment windows and should only be used where full cross-origin isolation is required.",
     });
   } else if (coopVal !== "same-origin" && coopVal !== "same-origin-allow-popups") {
     findings.push({
@@ -382,8 +383,9 @@ export function auditHttpHeaders(
       header: "Cross-Origin-Opener-Policy",
       severity: "LOW",
       value: coop,
-      message: `Cross-Origin-Opener-Policy "${coop}" does not enforce strict same-origin isolation.`,
-      remediation: "Set `Cross-Origin-Opener-Policy: same-origin`.",
+      message: `Cross-Origin-Opener-Policy "${coop}" does not isolate the browsing context from cross-origin windows.`,
+      remediation:
+        "Set `Cross-Origin-Opener-Policy: same-origin-allow-popups` (use strict `same-origin` only where full cross-origin isolation is required and OAuth/payment popups are not affected).",
     });
   }
 
@@ -418,9 +420,10 @@ export function auditHttpHeaders(
       severity: "LOW",
       value: coep,
       message: coep
-        ? `Cross-Origin-Embedder-Policy is "${coep}" (consider "require-corp" on pages needing cross-origin isolation).`
-        : "Optional: Cross-Origin-Embedder-Policy (COEP) is not set; recommended on pages needing cross-origin isolation.",
-      remediation: "Add `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`) on pages requiring cross-origin isolation.",
+        ? `Advisory: Cross-Origin-Embedder-Policy is "${coep}"; only enable "require-corp" where full cross-origin isolation is needed.`
+        : "Advisory: Cross-Origin-Embedder-Policy (COEP) is not set; optional unless the page requires full cross-origin isolation.",
+      remediation:
+        "Only add `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`) where cross-origin isolation is required — `require-corp` can block third-party images and iframes that lack CORP/CORS headers until subresources pass.",
     });
   }
 
