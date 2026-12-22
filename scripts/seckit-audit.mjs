@@ -33,6 +33,8 @@ function printUsage(stream = process.stdout) {
       "Common options (forwarded to the selected auditor):",
       "  --json              Output structured JSON report for CI/CD",
       "  --fail-on <level>   Minimum severity to exit 1: critical|high|medium|low|none (default: high)",
+      "  --baseline <file>   Compare against a prior --json report or rule ID array; only fail on new findings",
+      "  --update-baseline   Write current audit report to the --baseline <file> path and exit 0",
       "  -h, --help          Show help (use `<command> --help` for command-specific help)",
       "",
       "Examples:",

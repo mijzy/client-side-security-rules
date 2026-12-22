@@ -50,6 +50,10 @@ npm run audit:mcp -- examples/mcp-safe.jsonc
 npm run audit:headers -- examples/headers-safe.txt
 npm run audit:csp-cors -- examples/csp-cors-safe.txt
 npm run test:examples
+
+# Incremental CI gating with --baseline (fail only on newly introduced findings)
+node scripts/seckit-audit.mjs headers examples/headers-risky.txt --baseline .seckit-baseline.json --update-baseline
+node scripts/seckit-audit.mjs headers examples/headers-risky.txt --baseline .seckit-baseline.json --fail-on high
 ```
 
 ### GitHub Actions CI Gate

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
+import { dirname } from "node:path";
 import process from "node:process";
 
 const SEVERITY_ORDER = {
@@ -23,12 +24,14 @@ function printUsage(stream = process.stdout) {
       "Options:",
       "  --json              Output structured JSON report for CI/CD",
       "  --fail-on <level>   Minimum severity to exit 1: critical|high|medium|low|none (default: high)",
+      "  --baseline <file>   Compare against a prior --json report or rule ID array; only fail on new findings",
+      "  --update-baseline   Write current audit report to the --baseline <file> path and exit 0",
       "  -h, --help          Show this help message",
       "",
       "Examples:",
       "  node scripts/mcp-audit-cli.mjs ./mcp.json",
       "  cat ./mcp.json | node scripts/mcp-audit-cli.mjs --json",
-      "  npm run audit:mcp -- ./mcp.json --fail-on medium",
+      "  node scripts/mcp-audit-cli.mjs ./mcp.json --baseline ./mcp-baseline.json --fail-on high",
       "",
     ].join("\n")
   );
@@ -38,6 +41,8 @@ function parseArgs(argv) {
   let filePath = null;
   let jsonOutput = false;
   let failOn = "high";
+  let baselinePath = null;
+  let updateBaseline = false;
   let help = false;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -46,6 +51,21 @@ function parseArgs(argv) {
       help = true;
     } else if (arg === "--json") {
       jsonOutput = true;
+    } else if (arg === "--update-baseline") {
+      updateBaseline = true;
+    } else if (arg === "--baseline") {
+      const next = argv[i + 1];
+      if (!next || next.startsWith("-")) {
+        throw new Error("Missing file path after --baseline.");
+      }
+      baselinePath = next;
+      i += 1;
+    } else if (arg.startsWith("--baseline=")) {
+      const value = arg.slice("--baseline=".length);
+      if (!value) {
+        throw new Error("Missing file path after --baseline=.");
+      }
+      baselinePath = value;
     } else if (arg === "--fail-on") {
       const next = argv[i + 1];
       if (!next || !VALID_FAIL_ON.has(next.toLowerCase())) {
@@ -74,7 +94,11 @@ function parseArgs(argv) {
     }
   }
 
-  return { filePath, jsonOutput, failOn, help };
+  if (updateBaseline && !baselinePath) {
+    throw new Error("--update-baseline requires --baseline <file>.");
+  }
+
+  return { filePath, jsonOutput, failOn, baselinePath, updateBaseline, help };
 }
 
 async function readStdin() {
@@ -85,13 +109,13 @@ async function readStdin() {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function loadAuditorEngine() {
-  const engineUrl = new URL("../src/auditors/mcp-config.ts", import.meta.url);
+async function importTsModule(relativePath) {
+  const moduleUrl = new URL(relativePath, import.meta.url);
   try {
-    return await import(engineUrl.href);
+    return await import(moduleUrl.href);
   } catch (err) {
     if (err?.code === "ERR_UNKNOWN_FILE_EXTENSION" && typeof stripTypeScriptTypes === "function") {
-      const tsSource = await readFile(engineUrl, "utf8");
+      const tsSource = await readFile(moduleUrl, "utf8");
       const jsSource = stripTypeScriptTypes(tsSource, { mode: "strip" });
       const dataUrl = `data:text/javascript;base64,${Buffer.from(jsSource, "utf8").toString("base64")}`;
       return await import(dataUrl);
@@ -100,22 +124,28 @@ async function loadAuditorEngine() {
   }
 }
 
-function shouldFail(report, failOn) {
+function hasFailingSeverity(findings, failOn) {
   if (failOn === "none") return false;
-  if (!report.validJson) return true;
   const threshold = SEVERITY_ORDER[failOn];
-  return report.findings.some(
+  return findings.some(
     (f) => f.severity !== "pass" && (SEVERITY_ORDER[f.severity] ?? 99) <= threshold
   );
 }
 
-function formatTextReport(report, inventory, sourceLabel, failOn, failed) {
+function formatTextReport(report, inventory, sourceLabel, failOn, failed, baselineInfo) {
   const lines = [
     "SecKit MCP Config Audit",
     `Source: ${sourceLabel}`,
     `Servers: ${report.serverCount} | Critical: ${report.severityCounts.critical} | High: ${report.severityCounts.high} | Medium: ${report.severityCounts.medium} | Low: ${report.severityCounts.info} | Fail-on: ${failOn.toUpperCase()}`,
-    "",
   ];
+
+  if (baselineInfo) {
+    lines.push(
+      `Baseline: ${baselineInfo.path} | New findings: ${baselineInfo.newFindings.length} | Suppressed (baseline): ${baselineInfo.baselineFindings.length}`
+    );
+  }
+
+  lines.push("");
 
   if (inventory.length > 0) {
     lines.push("Server Inventory:");
@@ -131,11 +161,33 @@ function formatTextReport(report, inventory, sourceLabel, failOn, failed) {
     lines.push("");
   }
 
-  for (const f of report.findings) {
-    const sev = f.severity.toUpperCase();
-    lines.push(`[${sev}] ${f.id} (${f.serverName}) — ${f.title}`);
-    if (f.detail) {
-      lines.push(`  ${f.detail}`);
+  const displayedFindings = baselineInfo ? baselineInfo.newFindings : report.findings;
+  if (baselineInfo) {
+    if (displayedFindings.length === 0) {
+      lines.push("[PASS] baseline-clean (all) — 0 new findings compared to baseline.");
+    } else {
+      lines.push("New Findings:");
+      for (const f of displayedFindings) {
+        const sev = f.severity.toUpperCase();
+        lines.push(`[${sev}] ${f.id} (${f.serverName}) — ${f.title}`);
+        if (f.detail) {
+          lines.push(`  ${f.detail}`);
+        }
+      }
+    }
+    if (baselineInfo.baselineFindings.length > 0) {
+      lines.push("");
+      lines.push(
+        `Suppressed baseline findings (${baselineInfo.baselineFindings.length}): ${baselineInfo.baselineFindings.map((f) => f.id).join(", ")}`
+      );
+    }
+  } else {
+    for (const f of displayedFindings) {
+      const sev = f.severity.toUpperCase();
+      lines.push(`[${sev}] ${f.id} (${f.serverName}) — ${f.title}`);
+      if (f.detail) {
+        lines.push(`  ${f.detail}`);
+      }
     }
   }
 
@@ -187,9 +239,10 @@ async function main() {
     stripJsoncCommentsAndTrailingCommas,
     auditMcpConfig,
     extractMcpServerInventory,
-  } = await loadAuditorEngine();
+  } = await importTsModule("../src/auditors/mcp-config.ts");
   const normalizedInput = stripJsoncCommentsAndTrailingCommas(rawInput.replace(/^\uFEFF/, ""));
   const report = auditMcpConfig(normalizedInput);
+
   let inventory = [];
   if (report.validJson) {
     try {
@@ -198,26 +251,72 @@ async function main() {
       inventory = [];
     }
   }
-  const failed = shouldFail(report, options.failOn);
+
+  if (options.updateBaseline && options.baselinePath) {
+    const baselinePayload = {
+      source: sourceLabel,
+      ...report,
+      servers: inventory,
+    };
+    await mkdir(dirname(options.baselinePath), { recursive: true });
+    await writeFile(options.baselinePath, `${JSON.stringify(baselinePayload, null, 2)}\n`, "utf8");
+    if (options.jsonOutput) {
+      process.stdout.write(`${JSON.stringify({ updatedBaseline: options.baselinePath, ...baselinePayload }, null, 2)}\n`);
+    } else {
+      process.stdout.write(`Updated baseline: ${options.baselinePath}\n`);
+    }
+    process.exit(0);
+  }
+
+  let baselineInfo = null;
+  if (options.baselinePath) {
+    let rawBaseline;
+    try {
+      rawBaseline = await readFile(options.baselinePath, "utf8");
+    } catch (err) {
+      process.stderr.write(
+        `Error reading baseline ${options.baselinePath}: ${err instanceof Error ? err.message : String(err)}\n`
+      );
+      process.exit(2);
+    }
+
+    const { parseBaselineIds, splitFindingsByBaseline } = await importTsModule("../src/auditors/baseline.ts");
+    let baselineIds;
+    try {
+      baselineIds = parseBaselineIds(rawBaseline);
+    } catch (err) {
+      process.stderr.write(`Error: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(2);
+    }
+    const split = splitFindingsByBaseline(report.findings, baselineIds);
+    baselineInfo = { path: options.baselinePath, ...split };
+  }
+
+  const evaluatedFindings = baselineInfo ? baselineInfo.newFindings : report.findings;
+  const failed = baselineInfo
+    ? hasFailingSeverity(evaluatedFindings, options.failOn)
+    : options.failOn !== "none" && (!report.validJson || hasFailingSeverity(evaluatedFindings, options.failOn));
   const exitCode = failed ? 1 : 0;
 
   if (options.jsonOutput) {
-    process.stdout.write(
-      `${JSON.stringify(
-        {
-          source: sourceLabel,
-          failOn: options.failOn,
-          passed: !failed,
-          exitCode,
-          ...report,
-          servers: inventory,
-        },
-        null,
-        2
-      )}\n`
-    );
+    const payload = {
+      source: sourceLabel,
+      failOn: options.failOn,
+      passed: !failed,
+      exitCode,
+      ...report,
+      servers: inventory,
+      ...(baselineInfo
+        ? {
+            baseline: baselineInfo.path,
+            newFindings: baselineInfo.newFindings,
+            baselineFindings: baselineInfo.baselineFindings,
+          }
+        : {}),
+    };
+    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
   } else {
-    process.stdout.write(formatTextReport(report, inventory, sourceLabel, options.failOn, failed));
+    process.stdout.write(formatTextReport(report, inventory, sourceLabel, options.failOn, failed, baselineInfo));
   }
 
   process.exit(exitCode);
