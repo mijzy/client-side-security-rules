@@ -1,0 +1,51 @@
+# Copy-paste CI gate template: save as `.github/workflows/seckit-audit.yml` in your repository.
+# Runs zero-dependency offline audits for MCP configs, HTTP security headers, and CSP/CORS policies.
+
+name: SecKit Security Gate
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  seckit-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout SecKit client-side-security-rules
+        uses: actions/checkout@v4
+        with:
+          repository: mijzy/client-side-security-rules
+          ref: main
+          path: .seckit-rules
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Audit MCP server config (fail on HIGH/CRITICAL)
+        if: ${{ hashFiles('mcp.json', '.cursor/mcp.json') != '' }}
+        run: |
+          CONFIG_FILE=$(test -f mcp.json && echo "mcp.json" || echo ".cursor/mcp.json")
+          node .seckit-rules/scripts/seckit-audit.mjs mcp "$CONFIG_FILE" --fail-on high
+
+      - name: Audit HTTP security headers and CSP/CORS (optional staging URL or committed headers file)
+        env:
+          TARGET_URL: ${{ vars.SECKIT_AUDIT_URL }}
+        run: |
+          if [ -n "$TARGET_URL" ]; then
+            curl -s -D - -o /dev/null "$TARGET_URL" > /tmp/headers.txt
+            node .seckit-rules/scripts/seckit-audit.mjs headers /tmp/headers.txt --fail-on high
+            node .seckit-rules/scripts/seckit-audit.mjs csp-cors /tmp/headers.txt --fail-on high
+          elif [ -f ./headers.txt ]; then
+            node .seckit-rules/scripts/seckit-audit.mjs headers ./headers.txt --fail-on high
+            node .seckit-rules/scripts/seckit-audit.mjs csp-cors ./headers.txt --fail-on high
+          else
+            echo "Skipping header/CSP-CORS gate (set repo variable SECKIT_AUDIT_URL or commit headers.txt)."
+          fi

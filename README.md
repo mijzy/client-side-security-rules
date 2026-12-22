@@ -47,7 +47,9 @@ npm run audit:csp-cors -- examples/csp-cors-safe.txt
 npm run test:examples
 ```
 
-### GitHub Actions Example
+### GitHub Actions CI Gate
+
+See the ready-to-copy PR workflow template in **[`examples/github-actions-seckit-audit.yml`](./examples/github-actions-seckit-audit.yml)** (and this repo's own CI check in [`.github/workflows/examples.yml`](./.github/workflows/examples.yml)):
 
 ```yaml
 - uses: actions/setup-node@v4
