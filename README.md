@@ -58,7 +58,7 @@ node scripts/seckit-audit.mjs headers examples/headers-risky.txt --baseline .sec
 
 ### GitHub Actions CI Gate
 
-See the ready-to-copy PR workflow template in **[`examples/github-actions-seckit-audit.yml`](./examples/github-actions-seckit-audit.yml)** (and this repo's own CI check in [`.github/workflows/examples.yml`](./.github/workflows/examples.yml)):
+See the ready-to-copy, `--baseline`-enabled PR workflow template in **[`examples/github-actions-seckit-audit.yml`](./examples/github-actions-seckit-audit.yml)** (auto-detects optional `.seckit/baselines/*.json` files for incremental gating; see also this repo's own CI check in [`.github/workflows/examples.yml`](./.github/workflows/examples.yml)):
 
 ```yaml
 - uses: actions/setup-node@v4

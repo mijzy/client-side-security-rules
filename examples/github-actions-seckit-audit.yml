@@ -1,5 +1,12 @@
 # Copy-paste CI gate template: save as `.github/workflows/seckit-audit.yml` in your repository.
 # Runs zero-dependency offline audits for MCP configs, HTTP security headers, and CSP/CORS policies.
+#
+# Incremental gating (--baseline):
+# Commit optional baseline files under `.seckit/baselines/` (`mcp.json`, `headers.json`, `csp-cors.json`)
+# so PRs fail only on newly introduced HIGH/CRITICAL findings. Generate or refresh a baseline locally with:
+#   node scripts/seckit-audit.mjs mcp ./mcp.json --baseline .seckit/baselines/mcp.json --update-baseline
+#   node scripts/seckit-audit.mjs headers ./headers.txt --baseline .seckit/baselines/headers.json --update-baseline
+#   node scripts/seckit-audit.mjs csp-cors ./headers.txt --baseline .seckit/baselines/csp-cors.json --update-baseline
 
 name: SecKit Security Gate
 
@@ -33,19 +40,35 @@ jobs:
         if: ${{ hashFiles('mcp.json', '.cursor/mcp.json') != '' }}
         run: |
           CONFIG_FILE=$(test -f mcp.json && echo "mcp.json" || echo ".cursor/mcp.json")
-          node .seckit-rules/scripts/seckit-audit.mjs mcp "$CONFIG_FILE" --fail-on high
+          BASELINE_ARGS=()
+          if [ -f .seckit/baselines/mcp.json ]; then
+            BASELINE_ARGS=(--baseline .seckit/baselines/mcp.json)
+          fi
+          node .seckit-rules/scripts/seckit-audit.mjs mcp "$CONFIG_FILE" "${BASELINE_ARGS[@]}" --fail-on high
 
       - name: Audit HTTP security headers and CSP/CORS (optional staging URL or committed headers file)
         env:
           TARGET_URL: ${{ vars.SECKIT_AUDIT_URL }}
         run: |
+          HEADERS_FILE=""
           if [ -n "$TARGET_URL" ]; then
             curl -s -D - -o /dev/null "$TARGET_URL" > /tmp/headers.txt
-            node .seckit-rules/scripts/seckit-audit.mjs headers /tmp/headers.txt --fail-on high
-            node .seckit-rules/scripts/seckit-audit.mjs csp-cors /tmp/headers.txt --fail-on high
+            HEADERS_FILE=/tmp/headers.txt
           elif [ -f ./headers.txt ]; then
-            node .seckit-rules/scripts/seckit-audit.mjs headers ./headers.txt --fail-on high
-            node .seckit-rules/scripts/seckit-audit.mjs csp-cors ./headers.txt --fail-on high
+            HEADERS_FILE=./headers.txt
+          fi
+
+          if [ -n "$HEADERS_FILE" ]; then
+            HEADERS_BASELINE=()
+            if [ -f .seckit/baselines/headers.json ]; then
+              HEADERS_BASELINE=(--baseline .seckit/baselines/headers.json)
+            fi
+            CSP_BASELINE=()
+            if [ -f .seckit/baselines/csp-cors.json ]; then
+              CSP_BASELINE=(--baseline .seckit/baselines/csp-cors.json)
+            fi
+            node .seckit-rules/scripts/seckit-audit.mjs headers "$HEADERS_FILE" "${HEADERS_BASELINE[@]}" --fail-on high
+            node .seckit-rules/scripts/seckit-audit.mjs csp-cors "$HEADERS_FILE" "${CSP_BASELINE[@]}" --fail-on high
           else
             echo "Skipping header/CSP-CORS gate (set repo variable SECKIT_AUDIT_URL or commit headers.txt)."
           fi
