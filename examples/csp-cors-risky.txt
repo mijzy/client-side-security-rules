@@ -1,0 +1,4 @@
+HTTP/1.1 200 OK
+Content-Security-Policy: script-src 'self' 'unsafe-inline' 'unsafe-eval' *
+Access-Control-Allow-Origin: *
+Access-Control-Allow-Credentials: true

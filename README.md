@@ -25,6 +25,7 @@ This repository extracts the core deterministic rules powering **[SecKit.org](ht
 - **Prompt Injection Heuristic Checks**: Flags common instruction-override patterns and suspicious Markdown image exfiltration links for human review.
 - **MCP Server Config Auditor (`src/auditors/mcp-config.ts`)**: Deterministic JSON/JSONC auditor for Claude Desktop, Cursor, Antigravity, and VS Code `mcpServers` configs (secrets, shell exec, unpinned `npx -y`/`uvx`, broad filesystem mounts, and insecure HTTP transport).
 - **HTTP Security Headers Auditor (`src/auditors/http-headers.ts`)**: Deterministic offline evaluator for `Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `Permissions-Policy` with A+ to F grading.
+- **CSP & CORS Policy Auditor (`src/auditors/csp-cors.ts`)**: Deterministic offline checks for CSP (`default-src`, `'unsafe-inline'`, `'unsafe-eval'`, wildcard `*`, `object-src 'none'`, `base-uri`) and CORS (wildcard + credentials conflict, wildcard/`null` origins, missing `Vary: Origin`).
 
 ---
 
@@ -66,6 +67,22 @@ node scripts/headers-audit-cli.mjs examples/headers-risky.txt
 # JSON output for CI/CD or pipe live curl -I headers via stdin
 node scripts/headers-audit-cli.mjs examples/headers-risky.txt --json
 curl -sI https://seckit.org | node scripts/headers-audit-cli.mjs --fail-on high
+```
+
+---
+
+## CSP & CORS Policy Auditor CLI (Node.js v22 LTS)
+
+Audit Content-Security-Policy and CORS headers offline (raw headers, JSON, or bare CSP string) with A+ to F grading (exits `1` on `CRITICAL`/`HIGH` findings by default). Prefer a zero-upload visual builder and debugger? Try the **[CSP & CORS Policy Generator & Debugger](https://seckit.org/tools/csp-cors-generator)** on SecKit.org.
+
+```bash
+# Audit example fixtures (safe exits 0, risky exits 1)
+node scripts/csp-cors-audit-cli.mjs examples/csp-cors-safe.txt
+node scripts/csp-cors-audit-cli.mjs examples/csp-cors-risky.txt
+
+# JSON output for CI/CD or pipe raw headers/CSP via stdin
+node scripts/csp-cors-audit-cli.mjs examples/csp-cors-risky.txt --json
+curl -sI https://seckit.org | node scripts/csp-cors-audit-cli.mjs --fail-on high
 ```
 
 ---
