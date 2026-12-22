@@ -31,6 +31,14 @@ export interface McpServerSummary {
   highestSeverity: McpSeverity;
 }
 
+export interface McpServerInventoryItem {
+  name: string;
+  packageName: string;
+  version: string;
+  scopes: string[];
+  hasUnpinnedWarning: boolean;
+}
+
 export interface McpAuditReport {
   validJson: boolean;
   serverCount: number;
@@ -602,6 +610,202 @@ function extractServerEntries(parsed: unknown): ExtractedServers {
     schemaError:
       "Missing top-level \"mcpServers\" (Claude Desktop / Cursor / Antigravity) or \"servers\" (VS Code) key.",
   };
+}
+
+// ============================================================================
+// Server Inventory Extraction (Zero-Secret Metadata View)
+// ============================================================================
+
+function parseNpmPackageSpec(rawPkg: string): {
+  packageName: string;
+  version: string;
+  hasUnpinnedWarning: boolean;
+} {
+  const trimmed = rawPkg.trim();
+  if (!trimmed) {
+    return { packageName: "unknown", version: "unpinned", hasUnpinnedWarning: true };
+  }
+  if (trimmed.startsWith(".") || trimmed.startsWith("/") || trimmed.includes("://")) {
+    return { packageName: trimmed, version: "local", hasUnpinnedWarning: false };
+  }
+
+  if (trimmed.startsWith("@")) {
+    const slashIdx = trimmed.indexOf("/");
+    if (slashIdx === -1) {
+      return { packageName: trimmed, version: "unpinned", hasUnpinnedWarning: true };
+    }
+    const atIdx = trimmed.indexOf("@", slashIdx + 1);
+    if (atIdx === -1) {
+      return { packageName: trimmed, version: "unpinned", hasUnpinnedWarning: true };
+    }
+    const pkgName = trimmed.slice(0, atIdx);
+    const ver = trimmed.slice(atIdx + 1).trim();
+    const pinned = isPinnedNpmPackage(trimmed);
+    return {
+      packageName: pkgName,
+      version: pinned ? ver : "unpinned",
+      hasUnpinnedWarning: !pinned,
+    };
+  }
+
+  const atIdx = trimmed.indexOf("@");
+  if (atIdx === -1) {
+    return { packageName: trimmed, version: "unpinned", hasUnpinnedWarning: true };
+  }
+  const pkgName = trimmed.slice(0, atIdx);
+  const ver = trimmed.slice(atIdx + 1).trim();
+  const pinned = isPinnedNpmPackage(trimmed);
+  return {
+    packageName: pkgName,
+    version: pinned ? ver : "unpinned",
+    hasUnpinnedWarning: !pinned,
+  };
+}
+
+function parseUvxPackageSpec(rawPkg: string): {
+  packageName: string;
+  version: string;
+  hasUnpinnedWarning: boolean;
+} {
+  const trimmed = rawPkg.trim();
+  if (!trimmed) {
+    return { packageName: "unknown", version: "unpinned", hasUnpinnedWarning: true };
+  }
+  const match = trimmed.match(/^([^=@]+)(?:==|@)(.+)$/);
+  if (match && isPinnedUvxPackage(trimmed)) {
+    return {
+      packageName: match[1].trim(),
+      version: match[2].trim(),
+      hasUnpinnedWarning: false,
+    };
+  }
+  return {
+    packageName: trimmed.replace(/(?:==|@).*$/, ""),
+    version: "unpinned",
+    hasUnpinnedWarning: true,
+  };
+}
+
+function sanitizeRemoteUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl.trim());
+    return `${u.protocol}//${u.host}${u.pathname}`;
+  } catch {
+    return detectSecretInString(rawUrl) ? "[redacted-url]" : rawUrl.trim();
+  }
+}
+
+/**
+ * Extracts a deterministic, secret-free inventory of configured MCP servers.
+ * Only includes package/version metadata, mount paths/flags, and `env:` / `hdr:` key names.
+ */
+export function extractMcpServerInventory(parsedConfig: unknown): McpServerInventoryItem[] {
+  const extracted = extractServerEntries(parsedConfig);
+  if (extracted.schemaError || extracted.entries.length === 0) {
+    return [];
+  }
+
+  const inventory: McpServerInventoryItem[] = [];
+
+  for (const [serverName, cfg] of extracted.entries) {
+    const command = typeof cfg.command === "string" ? cfg.command.trim() : "";
+    const cmdBase = basenameLower(command);
+    const url =
+      typeof cfg.url === "string"
+        ? cfg.url.trim()
+        : typeof cfg.serverUrl === "string"
+        ? cfg.serverUrl.trim()
+        : "";
+    const args = Array.isArray(cfg.args)
+      ? cfg.args.filter((a): a is string => typeof a === "string")
+      : [];
+    const env =
+      cfg.env && typeof cfg.env === "object" && !Array.isArray(cfg.env)
+        ? (cfg.env as Record<string, unknown>)
+        : {};
+    const headers =
+      cfg.headers && typeof cfg.headers === "object" && !Array.isArray(cfg.headers)
+        ? (cfg.headers as Record<string, unknown>)
+        : {};
+
+    let packageName = "unconfigured";
+    let version = "n/a";
+    let hasUnpinnedWarning = false;
+    let consumedPkgArg: string | null = null;
+
+    if (cmdBase === "npx" || cmdBase === "npx.cmd") {
+      const target = findNpxTargetPackage(args);
+      if (target) {
+        consumedPkgArg = target.pkg;
+        const spec = parseNpmPackageSpec(target.pkg);
+        packageName = spec.packageName;
+        version = spec.version;
+        hasUnpinnedWarning = spec.hasUnpinnedWarning;
+      } else {
+        packageName = command;
+        version = "local";
+      }
+    } else if (cmdBase === "uvx") {
+      const target = findUvxTargetPackage(args);
+      if (target) {
+        consumedPkgArg = target;
+        const spec = parseUvxPackageSpec(target);
+        packageName = spec.packageName;
+        version = spec.version;
+        hasUnpinnedWarning = spec.hasUnpinnedWarning;
+      } else {
+        packageName = command;
+        version = "local";
+      }
+    } else if (command) {
+      packageName = command;
+      version = "local";
+    } else if (url) {
+      packageName = sanitizeRemoteUrl(url);
+      version = "remote";
+    }
+
+    const scopeSet = new Set<string>();
+    let skippedPkgOnce = false;
+    for (const rawArg of args) {
+      const arg = rawArg.trim();
+      if (!arg) continue;
+      if (consumedPkgArg && !skippedPkgOnce && arg === consumedPkgArg) {
+        skippedPkgOnce = true;
+        continue;
+      }
+      if ((cmdBase === "npx" || cmdBase === "npx.cmd") && (arg === "-y" || arg === "--yes")) {
+        continue;
+      }
+      if (detectSecretInString(arg)) {
+        scopeSet.add("[redacted-arg]");
+        continue;
+      }
+      scopeSet.add(arg);
+    }
+
+    for (const envKey of Object.keys(env)) {
+      if (envKey.trim()) {
+        scopeSet.add(`env:${envKey.trim()}`);
+      }
+    }
+
+    for (const hdrKey of Object.keys(headers)) {
+      if (hdrKey.trim()) {
+        scopeSet.add(`hdr:${hdrKey.trim()}`);
+      }
+    }
+
+    inventory.push({
+      name: serverName,
+      packageName,
+      version,
+      scopes: Array.from(scopeSet),
+      hasUnpinnedWarning,
+    });
+  }
+
+  return inventory;
 }
 
 // ============================================================================

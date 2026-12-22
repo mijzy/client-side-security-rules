@@ -109,13 +109,27 @@ function shouldFail(report, failOn) {
   );
 }
 
-function formatTextReport(report, sourceLabel, failOn, failed) {
+function formatTextReport(report, inventory, sourceLabel, failOn, failed) {
   const lines = [
     "SecKit MCP Config Audit",
     `Source: ${sourceLabel}`,
     `Servers: ${report.serverCount} | Critical: ${report.severityCounts.critical} | High: ${report.severityCounts.high} | Medium: ${report.severityCounts.medium} | Low: ${report.severityCounts.info} | Fail-on: ${failOn.toUpperCase()}`,
     "",
   ];
+
+  if (inventory.length > 0) {
+    lines.push("Server Inventory:");
+    for (const srv of inventory) {
+      const pkgDisplay =
+        srv.version && srv.version !== "local" && srv.version !== "remote" && srv.version !== "n/a"
+          ? `${srv.packageName}@${srv.version}`
+          : `${srv.packageName} (${srv.version})`;
+      const warnTag = srv.hasUnpinnedWarning ? " [UNPINNED]" : "";
+      const scopesText = srv.scopes.length > 0 ? ` | scopes: ${srv.scopes.join(", ")}` : "";
+      lines.push(`- ${srv.name} | ${pkgDisplay}${warnTag}${scopesText}`);
+    }
+    lines.push("");
+  }
 
   for (const f of report.findings) {
     const sev = f.severity.toUpperCase();
@@ -169,9 +183,21 @@ async function main() {
     process.exit(2);
   }
 
-  const { stripJsoncCommentsAndTrailingCommas, auditMcpConfig } = await loadAuditorEngine();
+  const {
+    stripJsoncCommentsAndTrailingCommas,
+    auditMcpConfig,
+    extractMcpServerInventory,
+  } = await loadAuditorEngine();
   const normalizedInput = stripJsoncCommentsAndTrailingCommas(rawInput.replace(/^\uFEFF/, ""));
   const report = auditMcpConfig(normalizedInput);
+  let inventory = [];
+  if (report.validJson) {
+    try {
+      inventory = extractMcpServerInventory(JSON.parse(normalizedInput));
+    } catch {
+      inventory = [];
+    }
+  }
   const failed = shouldFail(report, options.failOn);
   const exitCode = failed ? 1 : 0;
 
@@ -184,13 +210,14 @@ async function main() {
           passed: !failed,
           exitCode,
           ...report,
+          servers: inventory,
         },
         null,
         2
       )}\n`
     );
   } else {
-    process.stdout.write(formatTextReport(report, sourceLabel, options.failOn, failed));
+    process.stdout.write(formatTextReport(report, inventory, sourceLabel, options.failOn, failed));
   }
 
   process.exit(exitCode);
