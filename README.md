@@ -29,10 +29,12 @@ node scripts/seckit-audit.mjs --help
 node scripts/seckit-audit.mjs mcp examples/mcp-safe.jsonc
 node scripts/seckit-audit.mjs mcp examples/mcp-risky.jsonc --json
 
-# HTTP security headers audit (file or piped curl -I output)
+# HTTP security headers audit (file or piped GET response headers)
 node scripts/seckit-audit.mjs headers examples/headers-safe.txt
 node scripts/seckit-audit.mjs headers examples/headers-risky.txt --fail-on high
-curl -sI https://seckit.org | node scripts/seckit-audit.mjs headers -
+curl -s -D - -o /dev/null https://seckit.org | node scripts/seckit-audit.mjs headers -
+
+# Tip: use GET (`-D - -o /dev/null`) instead of HEAD (`-I`), and check HTML, API, and 404 paths separately.
 
 # CSP & CORS policy audit (raw headers, JSON, or bare CSP string)
 node scripts/seckit-audit.mjs csp-cors examples/csp-cors-safe.txt
@@ -63,7 +65,7 @@ npm run test:examples
 ## Included Rules & Auditors
 
 - **MCP Server Config Auditor (`src/auditors/mcp-config.ts`)**: Deterministic JSON/JSONC checks for Claude Desktop, Cursor, Antigravity, and VS Code `mcpServers` configs (hardcoded secrets, shell execution, unpinned `npx -y`/`uvx`, broad filesystem mounts, and insecure HTTP transport).
-- **HTTP Security Headers Auditor (`src/auditors/http-headers.ts`)**: Evaluates `Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, and version disclosure with `A+`–`F` grading.
+- **HTTP Security Headers Auditor (`src/auditors/http-headers.ts`)**: Evaluates `Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy` (COOP), `Cross-Origin-Resource-Policy` (CORP), `Cross-Origin-Embedder-Policy` (COEP), `Cache-Control`, and version disclosure with `A+`–`F` grading.
 - **CSP & CORS Policy Auditor (`src/auditors/csp-cors.ts`)**: Flags missing `default-src`, wildcard `*`, `'unsafe-inline'`, `'unsafe-eval'`, missing `object-src 'none'`/`base-uri`, wildcard CORS + `credentials: true` conflicts, `Origin: null`, and missing `Vary: Origin`.
 - **Prompt Sanitizer & Secret Redactor (`src/index.js`)**: Masks OpenAI, Anthropic, AWS, GitHub, Google, Stripe, PEM keys, and DB URIs; strips hidden zero-width/bidi Unicode payloads; flags common prompt-injection heuristics.
 

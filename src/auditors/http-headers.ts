@@ -229,7 +229,8 @@ export function auditHttpHeaders(
       severity: "HIGH",
       value: null,
       message: "Missing Content-Security-Policy (CSP) header; increases XSS and data-injection exposure.",
-      remediation: "Define a strict CSP starting with `default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`.",
+      remediation:
+        "Define a strict CSP starting with `default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`, and roll out via `Content-Security-Policy-Report-Only` before enforcing.",
     });
   } else {
     const hasUnsafeEval = /'unsafe-eval'/i.test(csp);
@@ -363,7 +364,79 @@ export function auditHttpHeaders(
     score += 10;
   }
 
-  // 7. Optional leakage check: Server version / X-Powered-By
+  // 7. Cross-Origin Isolation & Caching Baselines (informational LOW checks; do not alter CRITICAL/HIGH gating)
+  const coop = headers.get("cross-origin-opener-policy") ?? null;
+  const coopVal = coop?.trim().toLowerCase() ?? "";
+  if (!coop) {
+    findings.push({
+      id: "coop-missing",
+      header: "Cross-Origin-Opener-Policy",
+      severity: "LOW",
+      value: null,
+      message: "Missing Cross-Origin-Opener-Policy (COOP) header; browsing context is not isolated from cross-origin popups.",
+      remediation: "Add `Cross-Origin-Opener-Policy: same-origin` (or `same-origin-allow-popups` if OAuth/payment popups are needed).",
+    });
+  } else if (coopVal !== "same-origin" && coopVal !== "same-origin-allow-popups") {
+    findings.push({
+      id: "coop-weak",
+      header: "Cross-Origin-Opener-Policy",
+      severity: "LOW",
+      value: coop,
+      message: `Cross-Origin-Opener-Policy "${coop}" does not enforce strict same-origin isolation.`,
+      remediation: "Set `Cross-Origin-Opener-Policy: same-origin`.",
+    });
+  }
+
+  const corp = headers.get("cross-origin-resource-policy") ?? null;
+  const corpVal = corp?.trim().toLowerCase() ?? "";
+  if (!corp) {
+    findings.push({
+      id: "corp-missing",
+      header: "Cross-Origin-Resource-Policy",
+      severity: "LOW",
+      value: null,
+      message: "Missing Cross-Origin-Resource-Policy (CORP) header; resources may be embedded by untrusted cross-origin sites.",
+      remediation: "Add `Cross-Origin-Resource-Policy: same-origin` (or `same-site` for shared subdomains).",
+    });
+  } else if (corpVal !== "same-origin" && corpVal !== "same-site") {
+    findings.push({
+      id: "corp-permissive",
+      header: "Cross-Origin-Resource-Policy",
+      severity: "LOW",
+      value: corp,
+      message: `Cross-Origin-Resource-Policy is set to "${corp}", permitting cross-origin resource loading.`,
+      remediation: "Use `Cross-Origin-Resource-Policy: same-origin` or `same-site` unless assets are intentionally public.",
+    });
+  }
+
+  const coep = headers.get("cross-origin-embedder-policy") ?? null;
+  const coepVal = coep?.trim().toLowerCase() ?? "";
+  if (!coep || (coepVal !== "require-corp" && coepVal !== "credentialless")) {
+    findings.push({
+      id: "coep-optional",
+      header: "Cross-Origin-Embedder-Policy",
+      severity: "LOW",
+      value: coep,
+      message: coep
+        ? `Cross-Origin-Embedder-Policy is "${coep}" (consider "require-corp" on pages needing cross-origin isolation).`
+        : "Optional: Cross-Origin-Embedder-Policy (COEP) is not set; recommended on pages needing cross-origin isolation.",
+      remediation: "Add `Cross-Origin-Embedder-Policy: require-corp` (or `credentialless`) on pages requiring cross-origin isolation.",
+    });
+  }
+
+  const cacheControl = headers.get("cache-control") ?? null;
+  if (!cacheControl || !/\bno-store\b/i.test(cacheControl)) {
+    findings.push({
+      id: "cache-control-no-store",
+      header: "Cache-Control",
+      severity: "LOW",
+      value: cacheControl,
+      message: "Cache-Control does not include `no-store`; verify whether this response serves authenticated or sensitive data.",
+      remediation: "Add `Cache-Control: no-store` on authenticated HTML, API, and sensitive responses.",
+    });
+  }
+
+  // 8. Optional leakage check: Server version / X-Powered-By
   const server = headers.get("server") ?? null;
   const poweredBy = headers.get("x-powered-by") ?? null;
   const leaked: string[] = [];
@@ -407,8 +480,8 @@ function finalizeReport(
       header: "all",
       severity: "PASS",
       value: null,
-      message: "All 6 baseline HTTP security headers passed with no version disclosure.",
-      remediation: "Re-audit headers whenever CDN, reverse proxy, or CSP directives change.",
+      message: "All baseline HTTP security, cross-origin isolation, and caching headers passed with no version disclosure.",
+      remediation: "Re-audit HTML, API, and 404 responses whenever CDN, reverse proxy, or CSP directives change.",
     });
   } else {
     findings.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);

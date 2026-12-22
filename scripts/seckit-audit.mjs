@@ -39,7 +39,7 @@ function printUsage(stream = process.stdout) {
       "  node scripts/seckit-audit.mjs mcp examples/mcp-safe.jsonc",
       "  node scripts/seckit-audit.mjs headers examples/headers-risky.txt --json",
       "  node scripts/seckit-audit.mjs csp-cors examples/csp-cors-risky.txt --fail-on medium",
-      "  curl -sI https://seckit.org | node scripts/seckit-audit.mjs headers -",
+      "  curl -s -D - -o /dev/null https://seckit.org | node scripts/seckit-audit.mjs headers -",
       "",
     ].join("\n")
   );

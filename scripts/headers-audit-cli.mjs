@@ -27,7 +27,7 @@ function printUsage(stream = process.stdout) {
       "",
       "Examples:",
       "  node scripts/headers-audit-cli.mjs examples/headers-safe.txt",
-      "  curl -sI https://seckit.org | node scripts/headers-audit-cli.mjs",
+      "  curl -s -D - -o /dev/null https://seckit.org | node scripts/headers-audit-cli.mjs",
       "  node scripts/headers-audit-cli.mjs examples/headers-risky.txt --json",
       "",
     ].join("\n")
