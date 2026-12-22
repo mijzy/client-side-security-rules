@@ -223,6 +223,29 @@ async function main() {
   const { auditHttpHeaders } = await importTsModule("../src/auditors/http-headers.ts");
   const report = auditHttpHeaders(rawInput);
 
+  if (report.headerCount === 0) {
+    const errorMessage = "No valid HTTP headers found (empty scan). Failing closed.";
+    if (options.jsonOutput) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            source: sourceLabel,
+            failOn: options.failOn,
+            passed: false,
+            exitCode: 1,
+            error: errorMessage,
+            ...report,
+          },
+          null,
+          2
+        )}\n`
+      );
+    } else {
+      process.stderr.write(`Error: ${errorMessage}\n`);
+    }
+    process.exit(1);
+  }
+
   if (options.updateBaseline && options.baselinePath) {
     const baselinePayload = {
       source: sourceLabel,

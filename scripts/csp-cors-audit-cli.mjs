@@ -223,6 +223,29 @@ async function main() {
   const { auditCspCors } = await importTsModule("../src/auditors/csp-cors.ts");
   const report = auditCspCors(rawInput);
 
+  if (!report.hasCsp && !report.hasCors) {
+    const errorMessage = "No valid CSP or CORS headers found (empty scan). Failing closed.";
+    if (options.jsonOutput) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            source: sourceLabel,
+            failOn: options.failOn,
+            passed: false,
+            exitCode: 1,
+            error: errorMessage,
+            ...report,
+          },
+          null,
+          2
+        )}\n`
+      );
+    } else {
+      process.stderr.write(`Error: ${errorMessage}\n`);
+    }
+    process.exit(1);
+  }
+
   if (options.updateBaseline && options.baselinePath) {
     const baselinePayload = {
       source: sourceLabel,
