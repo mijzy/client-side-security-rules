@@ -474,7 +474,7 @@ export function auditHttpHeaders(
       value: null,
       message: "Missing Cross-Origin-Opener-Policy (COOP) header; browsing context is not isolated from cross-origin popups.",
       remediation:
-        "Add `Cross-Origin-Opener-Policy: same-origin-allow-popups` as a safe default (strict `same-origin` can break OAuth/payment popups and should only be used where full cross-origin isolation is required). Prefer `postMessage` with an explicit origin allowlist for OAuth/payment callbacks rather than reading `window.opener` state directly.",
+        "Add `Cross-Origin-Opener-Policy: same-origin-allow-popups` as a safe default (strict `same-origin` can break OAuth/payment popups and should only be used where full cross-origin isolation is required). For OAuth/payment callbacks, use `postMessage` and verify both `event.origin` against an allowlist and `event.source` against the expected popup/frame window reference.",
     });
   } else if (coopVal !== "same-origin" && coopVal !== "same-origin-allow-popups") {
     findings.push({
@@ -484,7 +484,7 @@ export function auditHttpHeaders(
       value: coop,
       message: `Cross-Origin-Opener-Policy "${coop}" does not isolate the browsing context from cross-origin windows.`,
       remediation:
-        "Set `Cross-Origin-Opener-Policy: same-origin-allow-popups` (use strict `same-origin` only where full cross-origin isolation is required). For OAuth/payment callbacks, prefer `postMessage` with an explicit origin allowlist instead of relying on `window.opener`.",
+        "Set `Cross-Origin-Opener-Policy: same-origin-allow-popups` (use strict `same-origin` only where full cross-origin isolation is required). For OAuth/payment callbacks, use `postMessage` and verify both `event.origin` against an allowlist and `event.source` against the expected popup/frame window reference.",
     });
   }
 

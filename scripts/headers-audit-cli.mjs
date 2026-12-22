@@ -220,17 +220,19 @@ async function main() {
     process.exit(2);
   }
 
-  const { auditHttpHeaders } = await importTsModule("../src/auditors/http-headers.ts");
-  const report = auditHttpHeaders(rawInput);
+  const { auditHttpHeaders, parseRawHeaderLists } = await importTsModule("../src/auditors/http-headers.ts");
+  const headerLists = parseRawHeaderLists(rawInput);
 
-  if (report.headerCount === 0) {
+  if (headerLists.size === 0) {
     const errorMessage = "No valid HTTP headers found (empty scan). Failing closed.";
+    const report = auditHttpHeaders(rawInput);
     if (options.jsonOutput) {
       process.stdout.write(
         `${JSON.stringify(
           {
             source: sourceLabel,
             failOn: options.failOn,
+            status: "error",
             passed: false,
             exitCode: 1,
             error: errorMessage,
@@ -245,6 +247,37 @@ async function main() {
     }
     process.exit(1);
   }
+
+  const cfMitigated = headerLists.get("cf-mitigated");
+  if (cfMitigated && cfMitigated.length > 0) {
+    const reason = `WAF/challenge response detected (cf-mitigated: ${cfMitigated.join(", ")}). Origin security headers were not evaluated.`;
+    if (options.jsonOutput) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            source: sourceLabel,
+            failOn: options.failOn,
+            status: "not_measured",
+            passed: false,
+            exitCode: 1,
+            reason,
+            headerCount: headerLists.size,
+            score: null,
+            maxScore: 100,
+            grade: null,
+            findings: [],
+          },
+          null,
+          2
+        )}\n`
+      );
+    } else {
+      process.stderr.write(`NOT MEASURED: ${reason}\n`);
+    }
+    process.exit(1);
+  }
+
+  const report = auditHttpHeaders(rawInput);
 
   if (options.updateBaseline && options.baselinePath) {
     const baselinePayload = {
@@ -293,6 +326,7 @@ async function main() {
     const payload = {
       source: sourceLabel,
       failOn: options.failOn,
+      status: failed ? "fail" : "pass",
       passed: !failed,
       exitCode,
       ...report,
