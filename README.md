@@ -71,6 +71,27 @@ See the ready-to-copy, `--baseline`-enabled PR workflow template in **[`examples
     node scripts/seckit-audit.mjs csp-cors ./headers.txt --fail-on high
 ```
 
+#### 30-Second Quickstart (First-Time Baseline)
+
+1. **Generate initial baselines locally** (fails future PRs only on newly introduced `HIGH`/`CRITICAL` findings):
+
+```bash
+curl -s -D - -o /dev/null https://your-staging-url.example > headers.txt
+node scripts/seckit-audit.mjs mcp ./mcp.json --baseline .seckit/baselines/mcp.json --update-baseline
+node scripts/seckit-audit.mjs headers ./headers.txt --baseline .seckit/baselines/headers.json --update-baseline
+node scripts/seckit-audit.mjs csp-cors ./headers.txt --baseline .seckit/baselines/csp-cors.json --update-baseline
+```
+
+2. **Copy the CI workflow template** into your repository:
+
+```bash
+mkdir -p .github/workflows
+cp examples/github-actions-seckit-audit.yml .github/workflows/seckit-audit.yml
+```
+
+3. **Commit `.seckit/baselines/*.json` and `.github/workflows/seckit-audit.yml`**.
+   > Tip: add temporary header dumps (such as `headers.txt`) to `.gitignore` so they are not accidentally committed.
+
 ---
 
 ## Included Rules & Auditors
