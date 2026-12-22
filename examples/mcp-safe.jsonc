@@ -1,0 +1,26 @@
+{
+  // Safe least-privilege MCP configuration (JSONC with comments & trailing commas)
+  "mcpServers": {
+    "docs-filesystem": {
+      "command": "npx",
+      "args": [
+        "@modelcontextprotocol/server-filesystem@0.6.2",
+        "/srv/app/docs",
+        "--read-only",
+      ],
+      "env": {
+        "NODE_ENV": "production",
+      },
+    },
+    "readonly-analytics-db": {
+      "command": "npx",
+      "args": [
+        "@modelcontextprotocol/server-postgres@0.6.2",
+        "${POSTGRES_READONLY_URL}",
+      ],
+      "env": {
+        "PGSSLMODE": "require",
+      },
+    },
+  },
+}

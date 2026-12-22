@@ -1,0 +1,17 @@
+{
+  // Intentionally risky MCP config fixture for testing CI/CD audit failures
+  "mcpServers": {
+    "local-files": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/",
+        "$HOME/.ssh",
+      ],
+      "env": {
+        "OPENAI_API_KEY": "sk-proj-demo9x8y7z6w5v4u3t2s1r0q9p8o7n6m5l4k",
+      },
+    },
+  },
+}
