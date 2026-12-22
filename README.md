@@ -1,5 +1,10 @@
 # Client-Side Security Rules (`SecKit Rules`)
 
+[![Audit Examples CI](https://img.shields.io/github/actions/workflow/status/mijzy/client-side-security-rules/examples.yml?branch=main&label=CI)](https://github.com/mijzy/client-side-security-rules/actions/workflows/examples.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](./package.json)
+[![Node.js >=22](https://img.shields.io/badge/node-%3E%3D22-339933.svg)](https://nodejs.org)
+
 Zero-dependency, deterministic security rules and offline CLI auditors for local dev workflows, pre-commit hooks, and CI/CD gates (Node.js v22 LTS).
 
 > **Open-Core Positioning:** This repository hosts lightweight, zero-dependency baseline rules and CLI wrappers for local and CI/CD gates. For the full interactive experience—including visual config builders, local snapshots, and JSON backup export/import (100% client-side, zero data upload)—use the web tools at **[SecKit.org](https://seckit.org)**.
@@ -99,4 +104,4 @@ Deterministic pattern matching and static baseline audits reduce accidental secr
 
 ## License
 
-MIT — Maintained by **[SecKit.org](https://seckit.org)**
+Licensed under the [MIT License](./LICENSE) — Copyright (c) 2026 `mijzy` / **[SecKit.org](https://seckit.org)**.
