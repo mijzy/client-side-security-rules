@@ -130,3 +130,5 @@ Deterministic pattern matching and static baseline audits reduce accidental secr
 ## License
 
 Licensed under the [MIT License](./LICENSE) — Copyright (c) 2026 `mijzy` / **[SecKit.org](https://seckit.org)**.
+
+This project is free and open-source. If it saves you time in local workflows or CI, optional sponsorship is welcome via [Ko-fi](https://ko-fi.com/seckit).
