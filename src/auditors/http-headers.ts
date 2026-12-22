@@ -1,0 +1,425 @@
+// Zero-dependency, deterministic HTTP Security Headers Auditor.
+// Reusable in browsers, Node.js CLIs, and CI/CD pipelines.
+
+export type HeaderSeverity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "PASS";
+export type SecurityGrade = "A+" | "A" | "B" | "C" | "D" | "F";
+
+export interface HeaderAuditFinding {
+  id: string;
+  header: string;
+  severity: HeaderSeverity;
+  value: string | null;
+  message: string;
+  remediation: string;
+}
+
+export interface HeaderAuditReport {
+  headerCount: number;
+  score: number;
+  maxScore: number;
+  grade: SecurityGrade;
+  findings: HeaderAuditFinding[];
+  severityCounts: {
+    CRITICAL: number;
+    HIGH: number;
+    MEDIUM: number;
+    LOW: number;
+  };
+}
+
+const SEVERITY_RANK: Record<HeaderSeverity, number> = {
+  CRITICAL: 0,
+  HIGH: 1,
+  MEDIUM: 2,
+  LOW: 3,
+  PASS: 4,
+};
+
+const STRONG_REFERRER_POLICIES = new Set([
+  "no-referrer",
+  "same-origin",
+  "strict-origin",
+  "strict-origin-when-cross-origin",
+]);
+
+function normalizeHeaderMap(
+  record: Record<string, unknown>
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const [rawKey, rawVal] of Object.entries(record)) {
+    const key = rawKey.trim().toLowerCase();
+    if (!key) continue;
+    if (Array.isArray(rawVal)) {
+      const joined = rawVal
+        .map((v) => String(v ?? "").trim())
+        .filter(Boolean)
+        .join(", ");
+      if (joined) map.set(key, joined);
+    } else if (rawVal !== null && rawVal !== undefined) {
+      const val = String(rawVal).trim();
+      if (val) map.set(key, val);
+    }
+  }
+  return map;
+}
+
+/**
+ * Parses raw HTTP response headers from:
+ * - A JSON object string (e.g. '{"strict-transport-security": "..."}')
+ * - `curl -I` / raw HTTP response output (uses the final response block if redirects exist)
+ * - Plain `Header-Name: value` lines
+ * - A plain JS record object
+ */
+export function parseRawHeaders(
+  input: string | Record<string, string | string[] | undefined>
+): Map<string, string> {
+  if (typeof input !== "string") {
+    return normalizeHeaderMap(input ?? {});
+  }
+
+  const cleaned = input.replace(/^\uFEFF/, "").trim();
+  if (!cleaned) {
+    return new Map<string, string>();
+  }
+
+  // 1. Try JSON object input
+  if (cleaned.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(cleaned);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return normalizeHeaderMap(parsed as Record<string, unknown>);
+      }
+    } catch {
+      // Fall through to line-based parsing
+    }
+  }
+
+  // 2. Parse raw HTTP / curl -I / key-value text.
+  // If multiple HTTP response blocks exist (e.g. 301 -> 200), keep the last non-empty block.
+  const lines = cleaned.split(/\r?\n/);
+  const blocks: Map<string, string>[] = [];
+  let current = new Map<string, string>();
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (current.size > 0) {
+        blocks.push(current);
+        current = new Map<string, string>();
+      }
+      continue;
+    }
+
+    // Skip comments and HTTP status lines (e.g. "HTTP/2 200", "HTTP/1.1 301 Moved Permanently")
+    if (line.startsWith("#")) continue;
+    if (/^HTTP\/\d(?:\.\d)?\s+\d{3}\b/i.test(line)) {
+      if (current.size > 0) {
+        blocks.push(current);
+        current = new Map<string, string>();
+      }
+      continue;
+    }
+
+    const colonIdx = line.indexOf(":");
+    if (colonIdx <= 0) continue;
+
+    const name = line.slice(0, colonIdx).trim().toLowerCase();
+    const value = line.slice(colonIdx + 1).trim();
+    if (!/^[a-z0-9-]+$/.test(name) || !value) continue;
+
+    const existing = current.get(name);
+    current.set(name, existing ? `${existing}, ${value}` : value);
+  }
+
+  if (current.size > 0) {
+    blocks.push(current);
+  }
+
+  return blocks.length > 0 ? blocks[blocks.length - 1] : new Map<string, string>();
+}
+
+function scoreToGrade(score: number): SecurityGrade {
+  if (score >= 95) return "A+";
+  if (score >= 85) return "A";
+  if (score >= 75) return "B";
+  if (score >= 60) return "C";
+  if (score >= 40) return "D";
+  return "F";
+}
+
+/**
+ * Audits parsed or raw HTTP response headers against core web security baselines.
+ */
+export function auditHttpHeaders(
+  input: string | Record<string, string | string[] | undefined>
+): HeaderAuditReport {
+  const headers = parseRawHeaders(input);
+  const findings: HeaderAuditFinding[] = [];
+  const maxScore = 100;
+
+  if (headers.size === 0) {
+    findings.push({
+      id: "headers-empty",
+      header: "HTTP",
+      severity: "CRITICAL",
+      value: null,
+      message: "No valid HTTP headers could be parsed from input.",
+      remediation: "Provide `curl -I` output, `Header: value` lines, or a JSON object of response headers.",
+    });
+    return finalizeReport(0, 0, maxScore, findings);
+  }
+
+  let score = 0;
+
+  // 1. Strict-Transport-Security (20 pts)
+  const hsts = headers.get("strict-transport-security") ?? null;
+  if (!hsts) {
+    findings.push({
+      id: "hsts-missing",
+      header: "Strict-Transport-Security",
+      severity: "HIGH",
+      value: null,
+      message: "Missing Strict-Transport-Security (HSTS) header; browsers can be downgraded to unencrypted HTTP.",
+      remediation: 'Add `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`.',
+    });
+  } else {
+    const maxAgeMatch = hsts.match(/max-age\s*=\s*(\d+)/i);
+    const maxAge = maxAgeMatch ? Number(maxAgeMatch[1]) : -1;
+    if (maxAge <= 0) {
+      findings.push({
+        id: "hsts-disabled",
+        header: "Strict-Transport-Security",
+        severity: "CRITICAL",
+        value: hsts,
+        message: "HSTS max-age is 0 or invalid, effectively disabling HTTPS enforcement.",
+        remediation: 'Set `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`.',
+      });
+    } else if (maxAge < 31536000) {
+      score += 10;
+      findings.push({
+        id: "hsts-short-max-age",
+        header: "Strict-Transport-Security",
+        severity: "MEDIUM",
+        value: hsts,
+        message: `HSTS max-age (${maxAge}s) is below the recommended 1-year minimum (31536000s).`,
+        remediation: "Increase max-age to at least 31536000 (63072000 / 2 years recommended).",
+      });
+    } else if (!/includesubdomains/i.test(hsts)) {
+      score += 18;
+      findings.push({
+        id: "hsts-no-subdomains",
+        header: "Strict-Transport-Security",
+        severity: "LOW",
+        value: hsts,
+        message: "HSTS is enabled with >= 1 year max-age, but omits `includeSubDomains`.",
+        remediation: "Append `includeSubDomains` once all subdomains serve HTTPS.",
+      });
+    } else {
+      score += 20;
+    }
+  }
+
+  // 2. Content-Security-Policy (25 pts)
+  const csp = headers.get("content-security-policy") ?? null;
+  const hasCspFrameAncestors = Boolean(csp && /\bframe-ancestors\b/i.test(csp));
+  if (!csp) {
+    findings.push({
+      id: "csp-missing",
+      header: "Content-Security-Policy",
+      severity: "HIGH",
+      value: null,
+      message: "Missing Content-Security-Policy (CSP) header; increases XSS and data-injection exposure.",
+      remediation: "Define a strict CSP starting with `default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`.",
+    });
+  } else {
+    const hasUnsafeEval = /'unsafe-eval'/i.test(csp);
+    const hasWildcardScript = /(?:default-src|script-src)\s+[^;]*\*/i.test(csp);
+    const hasUnsafeInlineScript =
+      /(?:default-src|script-src)\s+[^;]*'unsafe-inline'/i.test(csp) &&
+      !/'(?:nonce-|sha256-|sha384-|sha512-)/i.test(csp);
+
+    if (hasUnsafeEval || hasWildcardScript) {
+      score += 5;
+      findings.push({
+        id: "csp-weak-directive",
+        header: "Content-Security-Policy",
+        severity: "HIGH",
+        value: csp,
+        message: "CSP permits `'unsafe-eval'` or wildcard (`*`) script/default sources, weakening XSS protection.",
+        remediation: "Remove `'unsafe-eval'` and wildcard `*` from `default-src`/`script-src`; use explicit origins or nonces.",
+      });
+    } else if (hasUnsafeInlineScript) {
+      score += 15;
+      findings.push({
+        id: "csp-unsafe-inline",
+        header: "Content-Security-Policy",
+        severity: "MEDIUM",
+        value: csp,
+        message: "CSP allows `'unsafe-inline'` in `script-src`/`default-src` without nonce or hash restrictions.",
+        remediation: "Replace `'unsafe-inline'` with per-request nonces (`'nonce-...'`) or SHA-256 script hashes.",
+      });
+    } else {
+      score += 25;
+    }
+  }
+
+  // 3. X-Content-Type-Options (15 pts)
+  const xcto = headers.get("x-content-type-options") ?? null;
+  if (!xcto || xcto.toLowerCase() !== "nosniff") {
+    findings.push({
+      id: "xcto-missing",
+      header: "X-Content-Type-Options",
+      severity: "MEDIUM",
+      value: xcto,
+      message: xcto
+        ? `Invalid X-Content-Type-Options value "${xcto}" (expected "nosniff").`
+        : "Missing X-Content-Type-Options header; browsers may MIME-sniff responses into executable content.",
+      remediation: "Add `X-Content-Type-Options: nosniff`.",
+    });
+  } else {
+    score += 15;
+  }
+
+  // 4. X-Frame-Options (15 pts)
+  const xfo = headers.get("x-frame-options") ?? null;
+  const xfoUpper = xfo?.toUpperCase() ?? "";
+  if (xfoUpper === "DENY" || xfoUpper === "SAMEORIGIN" || hasCspFrameAncestors) {
+    score += 15;
+  } else if (!xfo) {
+    findings.push({
+      id: "xfo-missing",
+      header: "X-Frame-Options",
+      severity: "MEDIUM",
+      value: null,
+      message: "Missing X-Frame-Options (and no CSP `frame-ancestors`); pages may be vulnerable to clickjacking.",
+      remediation: "Add `X-Frame-Options: DENY` (or `SAMEORIGIN`) and/or CSP `frame-ancestors 'none'`.",
+    });
+  } else {
+    score += 5;
+    findings.push({
+      id: "xfo-invalid",
+      header: "X-Frame-Options",
+      severity: "LOW",
+      value: xfo,
+      message: `Deprecated or unrecognized X-Frame-Options value "${xfo}".`,
+      remediation: "Use `X-Frame-Options: DENY` or `SAMEORIGIN`, and prefer CSP `frame-ancestors`.",
+    });
+  }
+
+  // 5. Referrer-Policy (15 pts)
+  const referrer = headers.get("referrer-policy") ?? null;
+  if (!referrer) {
+    findings.push({
+      id: "referrer-missing",
+      header: "Referrer-Policy",
+      severity: "LOW",
+      value: null,
+      message: "Missing Referrer-Policy header; sensitive URL paths or tokens may leak to third-party origins.",
+      remediation: "Add `Referrer-Policy: strict-origin-when-cross-origin` or `no-referrer`.",
+    });
+  } else {
+    const tokens = referrer
+      .split(",")
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const effective = tokens[tokens.length - 1] ?? "";
+    if (effective === "unsafe-url") {
+      score += 5;
+      findings.push({
+        id: "referrer-unsafe",
+        header: "Referrer-Policy",
+        severity: "MEDIUM",
+        value: referrer,
+        message: 'Referrer-Policy is set to "unsafe-url", leaking full URLs (including query strings) over HTTP/HTTPS.',
+        remediation: "Change to `Referrer-Policy: strict-origin-when-cross-origin` or `no-referrer`.",
+      });
+    } else if (STRONG_REFERRER_POLICIES.has(effective)) {
+      score += 15;
+    } else {
+      score += 10;
+      findings.push({
+        id: "referrer-weak",
+        header: "Referrer-Policy",
+        severity: "LOW",
+        value: referrer,
+        message: `Referrer-Policy "${effective}" is less restrictive than recommended.`,
+        remediation: "Prefer `strict-origin-when-cross-origin`, `same-origin`, or `no-referrer`.",
+      });
+    }
+  }
+
+  // 6. Permissions-Policy (10 pts)
+  const permissions = headers.get("permissions-policy") ?? null;
+  if (!permissions) {
+    findings.push({
+      id: "permissions-missing",
+      header: "Permissions-Policy",
+      severity: "LOW",
+      value: null,
+      message: "Missing Permissions-Policy header; powerful browser APIs (camera, mic, geolocation) are not restricted.",
+      remediation: "Add `Permissions-Policy: camera=(), microphone=(), geolocation=()`.",
+    });
+  } else {
+    score += 10;
+  }
+
+  // 7. Optional leakage check: Server version / X-Powered-By
+  const server = headers.get("server") ?? null;
+  const poweredBy = headers.get("x-powered-by") ?? null;
+  const leaked: string[] = [];
+  if (server && /\/\d+(\.\d+)*/.test(server)) {
+    leaked.push(`Server: ${server}`);
+  }
+  if (poweredBy) {
+    leaked.push(`X-Powered-By: ${poweredBy}`);
+  }
+  if (leaked.length > 0) {
+    score = Math.max(0, score - 5);
+    findings.push({
+      id: "header-version-disclosure",
+      header: "Server / X-Powered-By",
+      severity: "LOW",
+      value: leaked.join("; "),
+      message: `Response discloses backend software version (${leaked.join(", ")}).`,
+      remediation: "Disable `server_tokens` in Nginx and remove `X-Powered-By` headers.",
+    });
+  }
+
+  return finalizeReport(headers.size, score, maxScore, findings);
+}
+
+function finalizeReport(
+  headerCount: number,
+  score: number,
+  maxScore: number,
+  findings: HeaderAuditFinding[]
+): HeaderAuditReport {
+  const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
+  for (const f of findings) {
+    if (f.severity !== "PASS") {
+      counts[f.severity] += 1;
+    }
+  }
+
+  if (findings.length === 0) {
+    findings.push({
+      id: "headers-baseline-pass",
+      header: "all",
+      severity: "PASS",
+      value: null,
+      message: "All 6 baseline HTTP security headers passed with no version disclosure.",
+      remediation: "Re-audit headers whenever CDN, reverse proxy, or CSP directives change.",
+    });
+  } else {
+    findings.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  }
+
+  return {
+    headerCount,
+    score,
+    maxScore,
+    grade: scoreToGrade(score),
+    findings,
+    severityCounts: counts,
+  };
+}

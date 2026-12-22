@@ -24,6 +24,7 @@ This repository extracts the core deterministic rules powering **[SecKit.org](ht
 - **Hidden Unicode & Bidi Stripping**: Detects and strips zero-width characters (`U+200B`, `U+200C`, `U+200D`, `U+FEFF`, `U+2060`) and bidirectional text override attacks (`U+202E`).
 - **Prompt Injection Heuristic Checks**: Flags common instruction-override patterns and suspicious Markdown image exfiltration links for human review.
 - **MCP Server Config Auditor (`src/auditors/mcp-config.ts`)**: Deterministic JSON/JSONC auditor for Claude Desktop, Cursor, Antigravity, and VS Code `mcpServers` configs (secrets, shell exec, unpinned `npx -y`/`uvx`, broad filesystem mounts, and insecure HTTP transport).
+- **HTTP Security Headers Auditor (`src/auditors/http-headers.ts`)**: Deterministic offline evaluator for `Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, and `Permissions-Policy` with A+ to F grading.
 
 ---
 
@@ -49,6 +50,22 @@ node scripts/mcp-audit-cli.mjs examples/mcp-risky.jsonc --fail-on critical
     node-version: "22"
 - name: Audit MCP configs
   run: node scripts/mcp-audit-cli.mjs ./mcp.json --fail-on high
+```
+
+---
+
+## HTTP Security Headers Auditor CLI (Node.js v22 LTS)
+
+Audit raw HTTP response headers (`curl -I` output, key-value text, or JSON) offline with A+ to F grading (exits `1` on `CRITICAL`/`HIGH` findings by default). Prefer a zero-upload browser UI? Use the **[HTTP Security Headers Checker](https://seckit.org/tools/http-security-headers)** on SecKit.org.
+
+```bash
+# Audit example fixtures (safe exits 0, risky exits 1)
+node scripts/headers-audit-cli.mjs examples/headers-safe.txt
+node scripts/headers-audit-cli.mjs examples/headers-risky.txt
+
+# JSON output for CI/CD or pipe live curl -I headers via stdin
+node scripts/headers-audit-cli.mjs examples/headers-risky.txt --json
+curl -sI https://seckit.org | node scripts/headers-audit-cli.mjs --fail-on high
 ```
 
 ---
