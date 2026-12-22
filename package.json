@@ -5,7 +5,10 @@
   "type": "module",
   "main": "./src/index.js",
   "bin": {
-    "seckit-audit": "./scripts/seckit-audit.mjs"
+    "seckit-audit": "./scripts/seckit-audit.mjs",
+    "seckit-mcp-audit": "./scripts/mcp-audit-cli.mjs",
+    "seckit-headers-audit": "./scripts/headers-audit-cli.mjs",
+    "seckit-csp-cors-audit": "./scripts/csp-cors-audit-cli.mjs"
   },
   "scripts": {
     "audit:mcp": "node scripts/seckit-audit.mjs mcp",
