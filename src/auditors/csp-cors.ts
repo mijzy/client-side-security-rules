@@ -165,6 +165,34 @@ export function parseCspCorsHeaders(
   return map;
 }
 
+function splitCspHeaderPolicies(rawValues: string[]): string[] {
+  const policies: string[] = [];
+  for (const raw of rawValues) {
+    let current = "";
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < raw.length; i += 1) {
+      const ch = raw[i];
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+        current += ch;
+      } else if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        current += ch;
+      } else if (ch === "," && !inSingle && !inDouble) {
+        const trimmed = current.trim();
+        if (trimmed) policies.push(trimmed);
+        current = "";
+      } else {
+        current += ch;
+      }
+    }
+    const trimmed = current.trim();
+    if (trimmed) policies.push(trimmed);
+  }
+  return policies;
+}
+
 function parseCspDirectives(cspValue: string): Map<string, string[]> {
   const directives = new Map<string, string[]>();
   const parts = cspValue.split(";");
@@ -204,7 +232,7 @@ export function auditCspCors(
   input: string | Record<string, string | string[] | undefined>
 ): CspCorsAuditReport {
   const headerLists = parseCspCorsHeaderLists(input);
-  const cspPolicies = headerLists.get("content-security-policy") ?? [];
+  const cspPolicies = splitCspHeaderPolicies(headerLists.get("content-security-policy") ?? []);
   const acao = headerLists.get("access-control-allow-origin")?.join(", ") ?? null;
   const acac = headerLists.get("access-control-allow-credentials")?.join(", ") ?? null;
   const vary = headerLists.get("vary")?.join(", ") ?? null;

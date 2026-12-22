@@ -153,6 +153,34 @@ export function parseRawHeaders(
   return map;
 }
 
+function splitCspHeaderPolicies(rawValues: string[]): string[] {
+  const policies: string[] = [];
+  for (const raw of rawValues) {
+    let current = "";
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < raw.length; i += 1) {
+      const ch = raw[i];
+      if (ch === "'" && !inDouble) {
+        inSingle = !inSingle;
+        current += ch;
+      } else if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        current += ch;
+      } else if (ch === "," && !inSingle && !inDouble) {
+        const trimmed = current.trim();
+        if (trimmed) policies.push(trimmed);
+        current = "";
+      } else {
+        current += ch;
+      }
+    }
+    const trimmed = current.trim();
+    if (trimmed) policies.push(trimmed);
+  }
+  return policies;
+}
+
 function parseCspDirectives(policy: string): Map<string, string[]> {
   const directives = new Map<string, string[]>();
   for (const rawPart of policy.split(";")) {
@@ -257,8 +285,8 @@ export function auditHttpHeaders(
     }
   }
 
-  // 2. Content-Security-Policy (25 pts) — evaluate repeated CSP headers independently
-  const cspPolicies = headerLists.get("content-security-policy") ?? [];
+  // 2. Content-Security-Policy (25 pts) — evaluate repeated or proxy-joined comma-separated CSP headers independently
+  const cspPolicies = splitCspHeaderPolicies(headerLists.get("content-security-policy") ?? []);
   const parsedCspPolicies = cspPolicies.map((raw, idx) => ({
     index: idx + 1,
     raw,
@@ -446,7 +474,7 @@ export function auditHttpHeaders(
       value: null,
       message: "Missing Cross-Origin-Opener-Policy (COOP) header; browsing context is not isolated from cross-origin popups.",
       remediation:
-        "Add `Cross-Origin-Opener-Policy: same-origin-allow-popups` as a safe default; strict `same-origin` can break OAuth popups and payment windows and should only be used where full cross-origin isolation is required.",
+        "Add `Cross-Origin-Opener-Policy: same-origin-allow-popups` as a safe default (strict `same-origin` can break OAuth/payment popups and should only be used where full cross-origin isolation is required). Prefer `postMessage` with an explicit origin allowlist for OAuth/payment callbacks rather than reading `window.opener` state directly.",
     });
   } else if (coopVal !== "same-origin" && coopVal !== "same-origin-allow-popups") {
     findings.push({
@@ -456,7 +484,7 @@ export function auditHttpHeaders(
       value: coop,
       message: `Cross-Origin-Opener-Policy "${coop}" does not isolate the browsing context from cross-origin windows.`,
       remediation:
-        "Set `Cross-Origin-Opener-Policy: same-origin-allow-popups` (use strict `same-origin` only where full cross-origin isolation is required and OAuth/payment popups are not affected).",
+        "Set `Cross-Origin-Opener-Policy: same-origin-allow-popups` (use strict `same-origin` only where full cross-origin isolation is required). For OAuth/payment callbacks, prefer `postMessage` with an explicit origin allowlist instead of relying on `window.opener`.",
     });
   }
 
