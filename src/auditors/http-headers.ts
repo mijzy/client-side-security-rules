@@ -474,7 +474,7 @@ export function auditHttpHeaders(
       value: null,
       message: "Missing Cross-Origin-Opener-Policy (COOP) header; browsing context is not isolated from cross-origin popups.",
       remediation:
-        "Add `Cross-Origin-Opener-Policy: same-origin-allow-popups` as a safe default (strict `same-origin` can break OAuth/payment popups and should only be used where full cross-origin isolation is required). For OAuth/payment callbacks, use `postMessage` and verify both `event.origin` against an allowlist and `event.source` against the expected popup/frame window reference.",
+        "Add `Cross-Origin-Opener-Policy: same-origin-allow-popups` as a safe default (strict `same-origin` can break OAuth/payment popups and should only be used where full cross-origin isolation is required). For OAuth/payment or nested-iframe `postMessage` callbacks, verify both `event.origin` against an allowlist and `event.source` strictly against the kept `WindowProxy` reference, and always pass an explicit allowlisted `targetOrigin` (never `*` or an unvalidated dynamic origin).",
     });
   } else if (coopVal !== "same-origin" && coopVal !== "same-origin-allow-popups") {
     findings.push({
@@ -484,7 +484,7 @@ export function auditHttpHeaders(
       value: coop,
       message: `Cross-Origin-Opener-Policy "${coop}" does not isolate the browsing context from cross-origin windows.`,
       remediation:
-        "Set `Cross-Origin-Opener-Policy: same-origin-allow-popups` (use strict `same-origin` only where full cross-origin isolation is required). For OAuth/payment callbacks, use `postMessage` and verify both `event.origin` against an allowlist and `event.source` against the expected popup/frame window reference.",
+        "Set `Cross-Origin-Opener-Policy: same-origin-allow-popups` (use strict `same-origin` only where full cross-origin isolation is required). For OAuth/payment or nested-iframe `postMessage` callbacks, verify both `event.origin` against an allowlist and `event.source` strictly against the kept `WindowProxy` reference, and always pass an explicit allowlisted `targetOrigin` (never `*` or an unvalidated dynamic origin).",
     });
   }
 

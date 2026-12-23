@@ -101,6 +101,27 @@ cp examples/github-actions-seckit-audit.yml .github/workflows/seckit-audit.yml
 - **CSP & CORS Policy Auditor (`src/auditors/csp-cors.ts`)**: Flags missing `default-src`, wildcard `*`, `'unsafe-inline'`, `'unsafe-eval'`, missing `object-src 'none'`/`base-uri`, wildcard CORS + `credentials: true` conflicts, `Origin: null`, and missing `Vary: Origin`.
 - **Prompt Sanitizer & Secret Redactor (`src/index.js`)**: Masks OpenAI, Anthropic, AWS, GitHub, Google, Stripe, PEM keys, and DB URIs; strips hidden zero-width/bidi Unicode payloads; flags common prompt-injection heuristics.
 
+### Cross-Window `postMessage` Guidance (COOP & Nested Iframes)
+
+- **Receiver verification:** Checking only `event.origin` against an allowlist is insufficient when nested iframes or intermediate frames are involved. Callers must also assert that `event.source` strictly matches the kept `WindowProxy` reference returned when opening or embedding the frame.
+- **Sender constraint:** Always pass a `targetOrigin` from an explicit allowlist to `postMessage` rather than using `*` or an unvalidated dynamic origin.
+
+```javascript
+const ALLOWED_ORIGINS = ["https://auth.example.com"];
+const expectedWindowProxy = window.open("https://auth.example.com/login"); // or iframe.contentWindow
+
+window.addEventListener("message", (event) => {
+  if (!ALLOWED_ORIGINS.includes(event.origin) || event.source !== expectedWindowProxy) {
+    return;
+  }
+  // Handle verified message
+});
+
+// Sender: targetOrigin must come from an explicit allowlist (never "*" or unvalidated input)
+const targetOrigin = ALLOWED_ORIGINS[0];
+expectedWindowProxy?.postMessage({ type: "ready" }, targetOrigin);
+```
+
 ---
 
 ## Prompt Sanitizer ESM Usage

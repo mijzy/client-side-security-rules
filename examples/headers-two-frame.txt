@@ -1,0 +1,13 @@
+# Two-frame (nested iframe) HTTP response fixture:
+# Outer app embeds an intermediate/nested frame without COOP; triggers the `coop-missing`
+# advisory with postMessage receiver (`event.origin` + `event.source` WindowProxy) and
+# sender (`targetOrigin` allowlist) guidance.
+HTTP/2 200
+content-type: text/html; charset=utf-8
+strict-transport-security: max-age=63072000; includeSubDomains; preload
+content-security-policy: default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors https://parent.example.com
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin
+permissions-policy: camera=(), microphone=(), geolocation=()
+cross-origin-resource-policy: same-site
+cache-control: no-store

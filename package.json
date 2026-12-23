@@ -14,7 +14,7 @@
     "audit:mcp": "node scripts/seckit-audit.mjs mcp",
     "audit:headers": "node scripts/seckit-audit.mjs headers",
     "audit:csp-cors": "node scripts/seckit-audit.mjs csp-cors",
-    "test:examples": "node -e \"import('node:child_process').then(({spawnSync})=>{const cases=[['mcp','examples/mcp-safe.jsonc',0],['mcp','examples/mcp-risky.jsonc',1],['headers','examples/headers-safe.txt',0],['headers','examples/headers-risky.txt',1],['csp-cors','examples/csp-cors-safe.txt',0],['csp-cors','examples/csp-cors-risky.txt',1]];for(const [cmd,file,want] of cases){const r=spawnSync(process.execPath,['scripts/seckit-audit.mjs',cmd,file],{stdio:'pipe'});if(r.status!==want){console.error('FAIL',cmd,file,'expected',want,'got',r.status);process.exit(1);}console.log('OK',cmd,file,'-> exit',r.status);}})\""
+    "test:examples": "node scripts/test-examples.mjs"
   },
   "homepage": "https://seckit.org",
   "repository": {
