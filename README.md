@@ -103,23 +103,29 @@ cp examples/github-actions-seckit-audit.yml .github/workflows/seckit-audit.yml
 
 ### Cross-Window `postMessage` Guidance (COOP & Nested Iframes)
 
-- **Receiver verification:** Checking only `event.origin` against an allowlist is insufficient when nested iframes or intermediate frames are involved. Callers must also assert that `event.source` strictly matches the kept `WindowProxy` reference returned when opening or embedding the frame.
+- **Receiver verification (per-frame `expected-source`):** Checking only `event.origin` against an allowlist is insufficient when nested iframes or intermediate frames are involved. Scope expected `event.source` references **per frame** (e.g., frame A may only accept messages from frame A's retained `WindowProxy`, rather than any other frame sharing an allowlisted origin).
 - **Sender constraint:** Always pass a `targetOrigin` from an explicit allowlist to `postMessage` rather than using `*` or an unvalidated dynamic origin.
 
 ```javascript
 const ALLOWED_ORIGINS = ["https://auth.example.com"];
-const expectedWindowProxy = window.open("https://auth.example.com/login"); // or iframe.contentWindow
 
-window.addEventListener("message", (event) => {
+// Scope expected WindowProxy references per frame ID (never share one global origin check)
+const EXPECTED_SOURCES = new Map([
+  ["frameA", frameAElement.contentWindow],
+  ["frameB", frameBElement.contentWindow],
+]);
+
+function handleMessageForFrame(frameId, event) {
+  const expectedWindowProxy = EXPECTED_SOURCES.get(frameId);
   if (!ALLOWED_ORIGINS.includes(event.origin) || event.source !== expectedWindowProxy) {
     return;
   }
-  // Handle verified message
-});
+  // Handle message strictly verified for `frameId`
+}
 
 // Sender: targetOrigin must come from an explicit allowlist (never "*" or unvalidated input)
 const targetOrigin = ALLOWED_ORIGINS[0];
-expectedWindowProxy?.postMessage({ type: "ready" }, targetOrigin);
+EXPECTED_SOURCES.get("frameA")?.postMessage({ type: "ready" }, targetOrigin);
 ```
 
 ---

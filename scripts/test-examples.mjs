@@ -40,35 +40,66 @@ for (const [cmd, file, expectedExit] of coreCases) {
   assert.ok(coopFinding, "Expected coop-missing advisory on two-frame fixture");
   assert.match(coopFinding.remediation, /event\.origin/);
   assert.match(coopFinding.remediation, /event\.source/);
+  assert.match(coopFinding.remediation, /per frame/i);
   assert.match(coopFinding.remediation, /WindowProxy/);
   assert.match(coopFinding.remediation, /targetOrigin/);
 
-  // Deterministic two-frame WindowProxy simulation (outer -> intermediate -> nested frame)
+  // Deterministic two-frame per-frame expected-source simulation (frameA & frameB share an allowlisted origin)
   const ALLOWED_ORIGINS = ["https://auth.example.com"];
-  const expectedWindowProxy = { frame: "nested-auth-frame" };
-  const intermediateFrameProxy = { frame: "intermediate-sibling-frame" };
+  const frameAProxy = { frame: "frame-a-auth" };
+  const frameBProxy = { frame: "frame-b-sibling" };
+  const EXPECTED_SOURCES = new Map([
+    ["frameA", frameAProxy],
+    ["frameB", frameBProxy],
+  ]);
 
-  const isTrustedMessage = (event) =>
-    ALLOWED_ORIGINS.includes(event.origin) && event.source === expectedWindowProxy;
+  const verifyFrameMessage = (frameId, event) => {
+    if (!ALLOWED_ORIGINS.includes(event.origin)) {
+      return { ok: false, reason: "origin" };
+    }
+    if (event.source !== EXPECTED_SOURCES.get(frameId)) {
+      return { ok: false, reason: "source" };
+    }
+    return { ok: true, reason: "ok" };
+  };
   const isAllowedTargetOrigin = (targetOrigin) =>
     targetOrigin !== "*" && ALLOWED_ORIGINS.includes(targetOrigin);
 
-  // Same allowlisted origin from a different frame proxy must be rejected
-  assert.equal(
-    isTrustedMessage({ origin: "https://auth.example.com", source: intermediateFrameProxy }),
-    false
+  // Negative regression case: different iframe (frameB) with an allowlisted origin targeting frameA
+  const crossFrameEvent = { origin: "https://auth.example.com", source: frameBProxy };
+  // Demonstrates the gap an origin-only check misses:
+  assert.equal(ALLOWED_ORIGINS.includes(crossFrameEvent.origin), true);
+  // Per-frame verifier must fail specifically on `event.source` (NOT `event.origin`):
+  const crossFrameResult = verifyFrameMessage("frameA", crossFrameEvent);
+  assert.equal(crossFrameResult.ok, false);
+  assert.equal(crossFrameResult.reason, "source");
+
+  // Unallowlisted origin fails on `event.origin`
+  const badOriginResult = verifyFrameMessage("frameA", {
+    origin: "https://evil.example.com",
+    source: frameAProxy,
+  });
+  assert.equal(badOriginResult.ok, false);
+  assert.equal(badOriginResult.reason, "origin");
+
+  // Exact origin + matching per-frame WindowProxy reference is accepted
+  assert.deepEqual(
+    verifyFrameMessage("frameA", { origin: "https://auth.example.com", source: frameAProxy }),
+    { ok: true, reason: "ok" }
   );
-  // Exact origin + kept WindowProxy reference is accepted
-  assert.equal(
-    isTrustedMessage({ origin: "https://auth.example.com", source: expectedWindowProxy }),
-    true
+  assert.deepEqual(
+    verifyFrameMessage("frameB", { origin: "https://auth.example.com", source: frameBProxy }),
+    { ok: true, reason: "ok" }
   );
+
   // Wildcard or unallowlisted dynamic targetOrigin must be rejected
   assert.equal(isAllowedTargetOrigin("*"), false);
   assert.equal(isAllowedTargetOrigin("https://evil.example.com"), false);
   assert.equal(isAllowedTargetOrigin("https://auth.example.com"), true);
 
-  console.log("OK headers examples/headers-two-frame.txt -> postMessage origin/source/targetOrigin checks");
+  console.log(
+    "OK headers examples/headers-two-frame.txt -> per-frame expected-source & negative event.source checks"
+  );
 }
 
 // 3. Ensure `not_measured` and `error` states fail closed and are excluded from pass count
