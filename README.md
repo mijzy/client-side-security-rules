@@ -101,6 +101,11 @@ cp examples/github-actions-seckit-audit.yml .github/workflows/seckit-audit.yml
 - **CSP & CORS Policy Auditor (`src/auditors/csp-cors.ts`)**: Flags missing `default-src`, wildcard `*`, `'unsafe-inline'`, `'unsafe-eval'`, missing `object-src 'none'`/`base-uri`, wildcard CORS + `credentials: true` conflicts, `Origin: null`, and missing `Vary: Origin`.
 - **Prompt Sanitizer & Secret Redactor (`src/index.js`)**: Masks OpenAI, Anthropic, AWS, GitHub, Google, Stripe, PEM keys, and DB URIs; strips hidden zero-width/bidi Unicode payloads; flags common prompt-injection heuristics.
 
+### Staged Rollout Guidance (HSTS & CSP)
+
+- **HSTS:** Start with a short `max-age` (e.g., `max-age=300`) before raising `max-age` and enabling `includeSubDomains`, so internal or legacy subdomains that are not yet HTTPS-ready do not get locked out for the full cache duration.
+- **CSP:** Deploy `Content-Security-Policy-Report-Only` first to collect real-traffic violations (inline scripts, analytics tags, image/font origins) before switching to enforcement.
+
 ### Cross-Window `postMessage` Guidance (COOP & Nested Iframes)
 
 - **Receiver verification (per-frame `expected-source`):** Checking only `event.origin` against an allowlist is insufficient when nested iframes or intermediate frames are involved. Scope expected `event.source` references **per frame** (e.g., frame A may only accept messages from frame A's retained `WindowProxy`, rather than any other frame sharing an allowlisted origin).

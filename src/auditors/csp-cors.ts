@@ -285,7 +285,8 @@ export function auditCspCors(
         scope: "CSP",
         severity: "HIGH",
         message: "CSP is missing `default-src`; unlisted fetch directives fall back to unrestricted.",
-        remediation: "Add `default-src 'self'` (or `default-src 'none'`) as a strict fallback.",
+        remediation:
+          "Add `default-src 'self'` (or `default-src 'none'`) as a strict fallback, and deploy via `Content-Security-Policy-Report-Only` first to collect real-traffic violations (inline scripts, analytics tags, image/font origins) before enforcing.",
       });
     }
 
@@ -358,7 +359,8 @@ export function auditCspCors(
         scope: "CSP",
         severity: "HIGH",
         message: `${label} allows \`'unsafe-inline'\` for scripts without a nonce or SHA hash, leaving XSS vectors open.`,
-        remediation: "Remove `'unsafe-inline'` and use per-request `'nonce-...'` or SHA-256 hashes for inline scripts.",
+        remediation:
+          "Remove `'unsafe-inline'` and use per-request `'nonce-...'` or SHA-256 hashes for inline scripts; validate with `Content-Security-Policy-Report-Only` first to capture real-traffic violations before enforcing.",
       });
     } else if (unsafeInlineStyleIdx.length > 0) {
       score -= 5;

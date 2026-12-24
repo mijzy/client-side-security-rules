@@ -246,7 +246,8 @@ export function auditHttpHeaders(
       severity: "HIGH",
       value: null,
       message: "Missing Strict-Transport-Security (HSTS) header; browsers can be downgraded to unencrypted HTTP.",
-      remediation: 'Add `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`.',
+      remediation:
+        "Roll out HSTS in stages: start with a short `max-age` (e.g. `max-age=300`) before raising to `63072000` and enabling `includeSubDomains`/`preload`, so internal or legacy subdomains not yet HTTPS-ready are not locked out.",
     });
   } else {
     const maxAgeMatch = hsts.match(/max-age\s*=\s*(\d+)/i);
@@ -258,7 +259,8 @@ export function auditHttpHeaders(
         severity: "CRITICAL",
         value: hsts,
         message: "HSTS max-age is 0 or invalid, effectively disabling HTTPS enforcement.",
-        remediation: 'Set `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`.',
+        remediation:
+          "Roll out HSTS with a short `max-age` first before scaling up to `max-age=63072000; includeSubDomains; preload` once all subdomains are verified HTTPS-ready.",
       });
     } else if (maxAge < 31536000) {
       score += 10;
@@ -278,7 +280,8 @@ export function auditHttpHeaders(
         severity: "LOW",
         value: hsts,
         message: "HSTS is enabled with >= 1 year max-age, but omits `includeSubDomains`.",
-        remediation: "Append `includeSubDomains` once all subdomains serve HTTPS.",
+        remediation:
+          "Verify internal and legacy subdomains are HTTPS-ready (testing with a short `max-age` first) before appending `includeSubDomains` to avoid locking out non-HTTPS subdomains.",
       });
     } else {
       score += 20;
@@ -303,7 +306,7 @@ export function auditHttpHeaders(
       value: null,
       message: "Missing Content-Security-Policy (CSP) header; increases XSS and data-injection exposure.",
       remediation:
-        "Define a strict CSP starting with `default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`, and roll out via `Content-Security-Policy-Report-Only` before enforcing.",
+        "Define a strict CSP starting with `default-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`. Deploy `Content-Security-Policy-Report-Only` first to collect real-traffic violations (inline scripts, analytics tags, image/font origins) before enforcing.",
     });
   } else {
     const weakPolicies: typeof parsedCspPolicies = [];
@@ -343,7 +346,8 @@ export function auditHttpHeaders(
         severity: "HIGH",
         value: weakPolicies.map((p) => p.raw).join(" | "),
         message: `${label} permits \`'unsafe-eval'\` or wildcard (\`*\`) script/default sources, weakening XSS protection.`,
-        remediation: "Remove `'unsafe-eval'` and wildcard `*` from `default-src`/`script-src`; use explicit origins or nonces.",
+        remediation:
+          "Remove `'unsafe-eval'` and wildcard `*` from `default-src`/`script-src`; use explicit origins or nonces, and validate via `Content-Security-Policy-Report-Only` first to catch real-traffic violations before enforcing.",
       });
     } else if (unsafeInlinePolicies.length > 0) {
       score += 15;
@@ -356,7 +360,8 @@ export function auditHttpHeaders(
         severity: "MEDIUM",
         value: unsafeInlinePolicies.map((p) => p.raw).join(" | "),
         message: `${label} allows \`'unsafe-inline'\` in \`script-src\`/\`default-src\` without nonce or hash restrictions.`,
-        remediation: "Replace `'unsafe-inline'` with per-request nonces (`'nonce-...'`) or SHA-256 script hashes.",
+        remediation:
+          "Replace `'unsafe-inline'` with per-request nonces (`'nonce-...'`) or SHA-256 script hashes, rolling out via `Content-Security-Policy-Report-Only` first to capture inline script/analytics/asset violations.",
       });
     } else {
       score += 25;
