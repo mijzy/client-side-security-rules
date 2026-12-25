@@ -230,7 +230,7 @@ export function auditHttpHeaders(
       severity: "CRITICAL",
       value: null,
       message: "No valid HTTP headers could be parsed from input.",
-      remediation: "Provide `curl -I` output, `Header: value` lines, or a JSON object of response headers.",
+      remediation: "Provide `curl -s -D - -o /dev/null <url>` output, `Header: value` lines, or a JSON object of response headers.",
     });
     return finalizeReport(0, 0, maxScore, findings);
   }

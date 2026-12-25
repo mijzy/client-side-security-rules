@@ -185,3 +185,12 @@ jobs:
 - **Zero lock-in:** Baseline files are plain JSON committed in `.seckit/baselines/` and audited locally with the exact same `v0.1.5` rule modules.
 - **Webhook compatibility:** The JSON payload includes both `text` (Slack / Teams) and `content` (Discord) so a single workflow step works across common chat webhooks with no extra GitHub Actions marketplace dependencies.
 - **Next step (when approved):** Implement `scripts/scan-and-diff.mjs` and add deterministic fixture tests in `scripts/test-examples.mjs` without altering core rule behavior in `src/auditors/`.
+
+### Current `v0.1.5` CLI Alignment Note
+
+In `v0.1.5`, `scripts/headers-audit-cli.mjs` keeps its existing contract:
+- Empty/headerless scans emit `status: "error"` and exit `1` (rather than `2`).
+- Cloudflare `HTTP/1.1 520–526` origin error responses are currently scored as `status: "fail"` (exit `1`, excluded from `passCount`) rather than `status: "not_measured"`.
+- Only `headers-audit-cli.mjs` emits the `status` field in `--json` output.
+
+`scan-and-diff.mjs` should parse the final HTTP status line (`520–526` → `not_measured`) and implement the `0` / `1` / `2` exit-code contract above without breaking `v0.1.5` single-file CLI callers.

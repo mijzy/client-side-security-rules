@@ -72,4 +72,4 @@ if (result.error) {
   process.exit(2);
 }
 
-process.exit(result.status ?? 1);
+process.exit(result.status ?? 2);

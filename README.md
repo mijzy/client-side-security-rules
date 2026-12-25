@@ -136,6 +136,12 @@ function verifyMessageForFrame(frameId, event) {
 // Sender: targetOrigin must come from an explicit allowlist (never "*" or unvalidated input)
 const targetOrigin = ALLOWED_ORIGINS[0];
 EXPECTED_SOURCES.get("frameA")?.postMessage({ type: "ready" }, targetOrigin);
+
+// Teardown: remove `load` listeners and clear entries on unmount or `pagehide`
+window.addEventListener("pagehide", () => {
+  cleanupFrameA();
+  cleanupFrameB();
+});
 ```
 
 ---
