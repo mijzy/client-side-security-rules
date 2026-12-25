@@ -97,13 +97,21 @@ for (const [cmd, file, expectedExit] of coreCases) {
   assert.equal(crossFrameResult.ok, false);
   assert.equal(crossFrameResult.reason, "source");
 
-  // Unallowlisted origin fails on `event.origin`
-  const badOriginResult = verifyFrameMessage("frameA", {
-    origin: "https://evil.example.com",
-    source: frameAProxy,
-  });
-  assert.equal(badOriginResult.ok, false);
-  assert.equal(badOriginResult.reason, "origin");
+  // Unallowlisted origin, case, port, and scheme mismatches must all fail on `event.origin`
+  // (even when `event.source` is null/closed, strictly proving `origin` -> `source` check order):
+  const badOriginCases = [
+    { origin: "https://evil.example.com", source: frameAProxy },
+    { origin: "https://AUTH.example.com", source: frameAProxy },
+    { origin: "https://auth.example.com:8443", source: frameAProxy },
+    { origin: "https://auth.example.com:443", source: frameAProxy },
+    { origin: "http://auth.example.com", source: frameAProxy },
+    { origin: "https://AUTH.example.com", source: null },
+    { origin: "https://auth.example.com:8443", source: { closed: true } },
+  ];
+  for (const badEvent of badOriginCases) {
+    const res = verifyFrameMessage("frameA", badEvent);
+    assert.deepEqual(res, { ok: false, reason: "origin" });
+  }
 
   // Exact origin + matching per-frame WindowProxy reference is accepted
   assert.deepEqual(
@@ -127,6 +135,16 @@ for (const [cmd, file, expectedExit] of coreCases) {
   // v0.1.5 browser lifecycle negative tests (all expect reason: "source" after origin passes,
   // guarding against future refactors reordering origin -> source checks):
   {
+    // (0) Null / undefined WindowProxy references return { ok: false, reason: "source" }
+    assert.deepEqual(isWindowSourceValid(null, frameAProxy), { ok: false, reason: "source" });
+    assert.deepEqual(isWindowSourceValid(frameAProxy, null), { ok: false, reason: "source" });
+    assert.deepEqual(isWindowSourceValid(null, null), { ok: false, reason: "source" });
+    assert.deepEqual(isWindowSourceValid(undefined, undefined), { ok: false, reason: "source" });
+    assert.deepEqual(
+      verifyFrameMessage("frameA", { origin: "https://auth.example.com", source: null }),
+      { ok: false, reason: "source" }
+    );
+
     // (a) Detached/closed WindowProxy returns { ok: false, reason: "source" }
     const closedProxy = { frame: "frame-closed", closed: true };
     EXPECTED_SOURCES.set("frameClosed", closedProxy);
@@ -165,12 +183,13 @@ for (const [cmd, file, expectedExit] of coreCases) {
     );
     EXPECTED_SOURCES.delete("frameThrowing");
 
-    // (c) Post-navigation `load` reset replaces stale WindowProxy; old fails with reason: "source", new passes
-    const oldWindow = { frame: "nav-v1", closed: false };
-    const newWindow = { frame: "nav-v2", closed: false };
+    // (c) Repeated post-navigation `load` re-sync replaces stale WindowProxy; old fails with reason: "source", latest passes
+    const winV1 = { frame: "nav-v1", closed: false };
+    const winV2 = { frame: "nav-v2", closed: false };
+    const winV3 = { frame: "nav-v3", closed: false };
     const listeners = new Set();
     const mockIframe = {
-      contentWindow: oldWindow,
+      contentWindow: winV1,
       addEventListener(type, fn) {
         if (type === "load") listeners.add(fn);
       },
@@ -178,54 +197,82 @@ for (const [cmd, file, expectedExit] of coreCases) {
         if (type === "load") listeners.delete(fn);
       },
     };
+    const fireLoad = () => {
+      for (const fn of listeners) fn();
+    };
 
     const cleanup = registerFrameSource("frameNav", mockIframe, EXPECTED_SOURCES);
-    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), oldWindow), {
+    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), winV1), {
       ok: true,
     });
 
-    // Simulate iframe navigation + `load` event
-    mockIframe.contentWindow = newWindow;
-    for (const fn of listeners) fn();
+    // First navigation: v1 -> v2
+    mockIframe.contentWindow = winV2;
+    fireLoad();
 
-    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), oldWindow), {
+    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), winV1), {
       ok: false,
       reason: "source",
     });
     assert.deepEqual(
       verifyFrameMessage("frameNav", {
         origin: "https://auth.example.com",
-        source: oldWindow,
+        source: winV1,
       }),
       { ok: false, reason: "source" }
     );
-    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), newWindow), {
+    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), winV2), {
       ok: true,
+    });
+
+    // Second navigation: v2 -> v3 (repeated load re-sync)
+    mockIframe.contentWindow = winV3;
+    fireLoad();
+
+    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), winV2), {
+      ok: false,
+      reason: "source",
     });
     assert.deepEqual(
       verifyFrameMessage("frameNav", {
         origin: "https://auth.example.com",
-        source: newWindow,
+        source: winV3,
       }),
       { ok: true, reason: "ok" }
     );
 
-    // Cleanup removes listener and deletes entry
+    // Detached frame (`contentWindow = null`) on load clears entry
+    mockIframe.contentWindow = null;
+    fireLoad();
+    assert.equal(EXPECTED_SOURCES.has("frameNav"), false);
+    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), winV3), {
+      ok: false,
+      reason: "source",
+    });
+
+    // Re-attached before cleanup, then cleanup removes listener and deletes entry
+    mockIframe.contentWindow = winV3;
+    fireLoad();
+    assert.equal(EXPECTED_SOURCES.get("frameNav"), winV3);
+
     cleanup();
     assert.equal(EXPECTED_SOURCES.has("frameNav"), false);
     assert.equal(listeners.size, 0);
-    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), newWindow), {
+    // Firing load after cleanup must not re-register the frame
+    fireLoad();
+    assert.equal(EXPECTED_SOURCES.has("frameNav"), false);
+    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), winV3), {
       ok: false,
       reason: "source",
     });
 
     console.log(
-      "OK postMessage lifecycle -> closed WindowProxy, throwing closed getter, and load navigation reset"
+      "OK postMessage lifecycle -> null/closed WindowProxy, throwing closed getter, repeated load re-sync & cleanup"
     );
   }
 }
 
-// 3. Ensure `not_measured` and `error` states fail closed and are excluded from pass count
+// 3. Ensure `not_measured`, `error`, and 520-526 origin-error states fail closed and are excluded from pass count
 {
   const safeRes = runAudit(["headers", "examples/headers-safe.txt", "--json"]);
   const riskyRes = runAudit(["headers", "examples/headers-risky.txt", "--json"]);
@@ -233,27 +280,36 @@ for (const [cmd, file, expectedExit] of coreCases) {
     ["headers", "-", "--json"],
     "HTTP/1.1 403 Forbidden\ncf-mitigated: challenge\n"
   );
+  const cf522Res = runAudit(
+    ["headers", "-", "--json"],
+    "HTTP/1.1 522 Connection Timed Out\nserver: cloudflare\n"
+  );
   const emptyRes = runAudit(["headers", "-", "--json"], "");
 
   assert.equal(safeRes.status, 0);
   assert.equal(riskyRes.status, 1);
   assert.equal(wafRes.status, 1);
+  assert.equal(cf522Res.status, 1);
   assert.equal(emptyRes.status, 1);
 
-  const reports = [safeRes, riskyRes, wafRes, emptyRes].map((r) => JSON.parse(r.stdout));
+  const reports = [safeRes, riskyRes, wafRes, cf522Res, emptyRes].map((r) => JSON.parse(r.stdout));
   assert.equal(reports[0].status, "pass");
   assert.equal(reports[1].status, "fail");
   assert.equal(reports[2].status, "not_measured");
   assert.equal(reports[2].passed, false);
-  assert.equal(reports[3].status, "error");
   assert.equal(reports[3].passed, false);
+  assert.notEqual(reports[3].status, "pass");
+  assert.equal(reports[4].status, "error");
+  assert.equal(reports[4].passed, false);
 
   const passCount = reports.filter((r) => r.status === "pass" && r.passed === true).length;
   assert.equal(
     passCount,
     1,
-    `Expected passCount === 1 (excluding fail, not_measured, error), got ${passCount}`
+    `Expected passCount === 1 (excluding fail, not_measured, 520-526, error), got ${passCount}`
   );
 
-  console.log("OK headers status gating -> not_measured and error excluded from pass count (passCount=1/4)");
+  console.log(
+    "OK headers status gating -> not_measured, 520-526, and error excluded from pass count (passCount=1/5)"
+  );
 }

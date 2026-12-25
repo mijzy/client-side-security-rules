@@ -108,7 +108,7 @@ cp examples/github-actions-seckit-audit.yml .github/workflows/seckit-audit.yml
 
 ### Cross-Window `postMessage` Guidance (COOP & Nested Iframes)
 
-- **Receiver verification (per-frame `expected-source`, `origin` → `source` order):** Checking only `event.origin` against an allowlist is insufficient when nested iframes or intermediate frames are involved. Verify `event.origin` first (`reason: "origin"` on mismatch), then validate `event.source` per frame with `isWindowSourceValid()` (`reason: "source"` on wrong, detached, closed, or cross-origin-restricted `WindowProxy`).
+- **Receiver verification (per-frame `expected-source`, `origin` → `source` order):** Checking only `event.origin` against an allowlist is insufficient when nested iframes or intermediate frames are involved. Verify exact `event.origin` first (scheme + lowercase host + port; `reason: "origin"` on case/port/scheme mismatch), then validate `event.source` per frame with `isWindowSourceValid()` (`reason: "source"` on wrong, null, detached, closed, or cross-origin-restricted `WindowProxy`).
 - **Browser lifecycle (`load` reset & `source.closed` guard):** Re-register each iframe's `contentWindow` on its `load` event using `registerFrameSource()` so post-navigation frames replace stale `WindowProxy` references, delete entries on unmount/cleanup, and guard `actualSource.closed` inside `try/catch` so detached or cross-origin-restricted proxies fail closed with `{ ok: false, reason: "source" }` instead of throwing.
 - **Sender constraint:** Always pass a `targetOrigin` from an explicit allowlist to `postMessage` rather than using `*` or an unvalidated dynamic origin.
 
