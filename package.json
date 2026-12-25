@@ -1,6 +1,6 @@
 {
   "name": "@seckit/client-side-security-rules",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Zero-dependency client-side security rules and offline CLI auditors for MCP configs, HTTP headers, CSP/CORS policies, and LLM prompts.",
   "type": "module",
   "main": "./src/index.js",

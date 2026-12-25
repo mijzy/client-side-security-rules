@@ -1,7 +1,28 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { stripTypeScriptTypes } from "node:module";
 import process from "node:process";
+
+async function importTsModule(relativePath) {
+  const moduleUrl = new URL(relativePath, import.meta.url);
+  try {
+    return await import(moduleUrl.href);
+  } catch (err) {
+    if (err?.code === "ERR_UNKNOWN_FILE_EXTENSION" && typeof stripTypeScriptTypes === "function") {
+      const tsSource = await readFile(moduleUrl, "utf8");
+      const jsSource = stripTypeScriptTypes(tsSource, { mode: "strip" });
+      const dataUrl = `data:text/javascript;base64,${Buffer.from(jsSource, "utf8").toString("base64")}`;
+      return await import(dataUrl);
+    }
+    throw err;
+  }
+}
+
+const { isWindowSourceValid, registerFrameSource } = await importTsModule(
+  "../src/auditors/http-headers.ts"
+);
 
 function runAudit(args, input = undefined) {
   return spawnSync(process.execPath, ["scripts/seckit-audit.mjs", ...args], {
@@ -57,15 +78,17 @@ for (const [cmd, file, expectedExit] of coreCases) {
     if (!ALLOWED_ORIGINS.includes(event.origin)) {
       return { ok: false, reason: "origin" };
     }
-    if (event.source !== EXPECTED_SOURCES.get(frameId)) {
-      return { ok: false, reason: "source" };
+    const sourceCheck = isWindowSourceValid(EXPECTED_SOURCES.get(frameId), event.source);
+    if (!sourceCheck.ok) {
+      return sourceCheck;
     }
     return { ok: true, reason: "ok" };
   };
   const isAllowedTargetOrigin = (targetOrigin) =>
     targetOrigin !== "*" && ALLOWED_ORIGINS.includes(targetOrigin);
 
-  // Negative regression case: different iframe (frameB) with an allowlisted origin targeting frameA
+  // Negative regression case (expected reason: "source" — guards origin -> source check order):
+  // Different iframe (frameB) with an allowlisted origin targeting frameA.
   const crossFrameEvent = { origin: "https://auth.example.com", source: frameBProxy };
   // Demonstrates the gap an origin-only check misses:
   assert.equal(ALLOWED_ORIGINS.includes(crossFrameEvent.origin), true);
@@ -100,6 +123,106 @@ for (const [cmd, file, expectedExit] of coreCases) {
   console.log(
     "OK headers examples/headers-two-frame.txt -> per-frame expected-source & negative event.source checks"
   );
+
+  // v0.1.5 browser lifecycle negative tests (all expect reason: "source" after origin passes,
+  // guarding against future refactors reordering origin -> source checks):
+  {
+    // (a) Detached/closed WindowProxy returns { ok: false, reason: "source" }
+    const closedProxy = { frame: "frame-closed", closed: true };
+    EXPECTED_SOURCES.set("frameClosed", closedProxy);
+    assert.deepEqual(isWindowSourceValid(closedProxy, closedProxy), {
+      ok: false,
+      reason: "source",
+    });
+    assert.deepEqual(
+      verifyFrameMessage("frameClosed", {
+        origin: "https://auth.example.com",
+        source: closedProxy,
+      }),
+      { ok: false, reason: "source" }
+    );
+    EXPECTED_SOURCES.delete("frameClosed");
+
+    // (b) Throwing `closed` getter (cross-origin access restriction) is caught -> { ok: false, reason: "source" }
+    const throwingProxy = {};
+    Object.defineProperty(throwingProxy, "closed", {
+      enumerable: true,
+      get() {
+        throw new Error("SecurityError: blocked cross-origin frame access");
+      },
+    });
+    EXPECTED_SOURCES.set("frameThrowing", throwingProxy);
+    assert.deepEqual(isWindowSourceValid(throwingProxy, throwingProxy), {
+      ok: false,
+      reason: "source",
+    });
+    assert.deepEqual(
+      verifyFrameMessage("frameThrowing", {
+        origin: "https://auth.example.com",
+        source: throwingProxy,
+      }),
+      { ok: false, reason: "source" }
+    );
+    EXPECTED_SOURCES.delete("frameThrowing");
+
+    // (c) Post-navigation `load` reset replaces stale WindowProxy; old fails with reason: "source", new passes
+    const oldWindow = { frame: "nav-v1", closed: false };
+    const newWindow = { frame: "nav-v2", closed: false };
+    const listeners = new Set();
+    const mockIframe = {
+      contentWindow: oldWindow,
+      addEventListener(type, fn) {
+        if (type === "load") listeners.add(fn);
+      },
+      removeEventListener(type, fn) {
+        if (type === "load") listeners.delete(fn);
+      },
+    };
+
+    const cleanup = registerFrameSource("frameNav", mockIframe, EXPECTED_SOURCES);
+    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), oldWindow), {
+      ok: true,
+    });
+
+    // Simulate iframe navigation + `load` event
+    mockIframe.contentWindow = newWindow;
+    for (const fn of listeners) fn();
+
+    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), oldWindow), {
+      ok: false,
+      reason: "source",
+    });
+    assert.deepEqual(
+      verifyFrameMessage("frameNav", {
+        origin: "https://auth.example.com",
+        source: oldWindow,
+      }),
+      { ok: false, reason: "source" }
+    );
+    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), newWindow), {
+      ok: true,
+    });
+    assert.deepEqual(
+      verifyFrameMessage("frameNav", {
+        origin: "https://auth.example.com",
+        source: newWindow,
+      }),
+      { ok: true, reason: "ok" }
+    );
+
+    // Cleanup removes listener and deletes entry
+    cleanup();
+    assert.equal(EXPECTED_SOURCES.has("frameNav"), false);
+    assert.equal(listeners.size, 0);
+    assert.deepEqual(isWindowSourceValid(EXPECTED_SOURCES.get("frameNav"), newWindow), {
+      ok: false,
+      reason: "source",
+    });
+
+    console.log(
+      "OK postMessage lifecycle -> closed WindowProxy, throwing closed getter, and load navigation reset"
+    );
+  }
 }
 
 // 3. Ensure `not_measured` and `error` states fail closed and are excluded from pass count

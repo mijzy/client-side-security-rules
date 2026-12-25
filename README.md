@@ -108,24 +108,29 @@ cp examples/github-actions-seckit-audit.yml .github/workflows/seckit-audit.yml
 
 ### Cross-Window `postMessage` Guidance (COOP & Nested Iframes)
 
-- **Receiver verification (per-frame `expected-source`):** Checking only `event.origin` against an allowlist is insufficient when nested iframes or intermediate frames are involved. Scope expected `event.source` references **per frame** (e.g., frame A may only accept messages from frame A's retained `WindowProxy`, rather than any other frame sharing an allowlisted origin).
+- **Receiver verification (per-frame `expected-source`, `origin` → `source` order):** Checking only `event.origin` against an allowlist is insufficient when nested iframes or intermediate frames are involved. Verify `event.origin` first (`reason: "origin"` on mismatch), then validate `event.source` per frame with `isWindowSourceValid()` (`reason: "source"` on wrong, detached, closed, or cross-origin-restricted `WindowProxy`).
+- **Browser lifecycle (`load` reset & `source.closed` guard):** Re-register each iframe's `contentWindow` on its `load` event using `registerFrameSource()` so post-navigation frames replace stale `WindowProxy` references, delete entries on unmount/cleanup, and guard `actualSource.closed` inside `try/catch` so detached or cross-origin-restricted proxies fail closed with `{ ok: false, reason: "source" }` instead of throwing.
 - **Sender constraint:** Always pass a `targetOrigin` from an explicit allowlist to `postMessage` rather than using `*` or an unvalidated dynamic origin.
 
 ```javascript
+import { isWindowSourceValid, registerFrameSource } from "./src/auditors/http-headers.ts";
+
 const ALLOWED_ORIGINS = ["https://auth.example.com"];
+const EXPECTED_SOURCES = new Map();
 
-// Scope expected WindowProxy references per frame ID (never share one global origin check)
-const EXPECTED_SOURCES = new Map([
-  ["frameA", frameAElement.contentWindow],
-  ["frameB", frameBElement.contentWindow],
-]);
+// Re-registers contentWindow after iframe navigation (`load`) and deletes entry on cleanup
+const cleanupFrameA = registerFrameSource("frameA", frameAElement, EXPECTED_SOURCES);
+const cleanupFrameB = registerFrameSource("frameB", frameBElement, EXPECTED_SOURCES);
 
-function handleMessageForFrame(frameId, event) {
-  const expectedWindowProxy = EXPECTED_SOURCES.get(frameId);
-  if (!ALLOWED_ORIGINS.includes(event.origin) || event.source !== expectedWindowProxy) {
-    return;
+function verifyMessageForFrame(frameId, event) {
+  if (!ALLOWED_ORIGINS.includes(event.origin)) {
+    return { ok: false, reason: "origin" };
   }
-  // Handle message strictly verified for `frameId`
+  const sourceCheck = isWindowSourceValid(EXPECTED_SOURCES.get(frameId), event.source);
+  if (!sourceCheck.ok) {
+    return sourceCheck; // { ok: false, reason: "source" }
+  }
+  return { ok: true, reason: "ok" };
 }
 
 // Sender: targetOrigin must come from an explicit allowlist (never "*" or unvalidated input)

@@ -603,3 +603,75 @@ function finalizeReport(
     severityCounts: counts,
   };
 }
+
+// ============================================================================
+// Cross-Window postMessage WindowProxy Lifecycle Helpers
+// ============================================================================
+
+export type WindowSourceValidationResult =
+  | { ok: true }
+  | { ok: false; reason: "source" };
+
+export interface WindowProxyLike {
+  readonly closed?: boolean;
+}
+
+export interface FrameElementLike<TWindow extends WindowProxyLike = WindowProxyLike> {
+  readonly contentWindow: TWindow | null;
+  addEventListener(type: "load", listener: () => void): void;
+  removeEventListener(type: "load", listener: () => void): void;
+}
+
+/**
+ * Validates that `actualSource` strictly matches the retained per-frame `expectedSource`
+ * and is neither detached/closed nor throwing on `closed` access.
+ */
+export function isWindowSourceValid(
+  expectedSource: unknown,
+  actualSource: unknown
+): WindowSourceValidationResult {
+  if (expectedSource == null || actualSource == null || actualSource !== expectedSource) {
+    return { ok: false, reason: "source" };
+  }
+
+  try {
+    if (
+      typeof actualSource === "object" &&
+      "closed" in actualSource &&
+      Boolean((actualSource as WindowProxyLike).closed)
+    ) {
+      return { ok: false, reason: "source" };
+    }
+  } catch {
+    return { ok: false, reason: "source" };
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Registers an iframe's `contentWindow` under `frameId`, re-registers it on every
+ * `load` event (after navigation), and returns a cleanup callback that removes the
+ * listener and deletes the `expectedSources` entry.
+ */
+export function registerFrameSource<TWindow extends WindowProxyLike>(
+  frameId: string,
+  iframe: FrameElementLike<TWindow>,
+  expectedSources: Map<string, TWindow>
+): () => void {
+  const syncSource = () => {
+    if (iframe.contentWindow) {
+      expectedSources.set(frameId, iframe.contentWindow);
+    } else {
+      expectedSources.delete(frameId);
+    }
+  };
+
+  syncSource();
+  iframe.addEventListener("load", syncSource);
+
+  return () => {
+    iframe.removeEventListener("load", syncSource);
+    expectedSources.delete(frameId);
+  };
+}
