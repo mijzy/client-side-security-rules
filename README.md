@@ -11,6 +11,51 @@ Zero-dependency, deterministic security rules and offline CLI auditors for local
 
 ---
 
+## Agent & CI Gate Quickstart (Offline, Deterministic)
+
+`scripts/seckit-audit.mjs` is a zero-dependency, offline-first security gate (no data leaves your environment) with machine-readable `--json` output and a deterministic `exit 0 / 1 / 2` contract for AI coding agents and CI pipelines.
+
+```bash
+# Verify locally (subcommands: mcp | headers | csp-cors; accepts <file> or `-` for stdin)
+node scripts/seckit-audit.mjs mcp examples/mcp-safe.jsonc --json --fail-on high
+node scripts/seckit-audit.mjs headers examples/headers-safe.txt --json --fail-on high
+node scripts/seckit-audit.mjs csp-cors examples/csp-cors-safe.txt --json --fail-on high
+```
+
+### Exit Code Contract
+
+| Exit Code | Meaning |
+| :---: | --- |
+| `0` | Passed (no findings at or above `--fail-on`, or `--help` / `--update-baseline` succeeded) |
+| `1` | Gate failed (finding at or above `--fail-on`, or fail-closed empty/headerless scan / WAF `not_measured` response) |
+| `2` | Usage or execution error (unknown command, invalid flags, unreadable input/baseline file, or abnormal termination) |
+
+### Claude Code / Cursor Rule
+
+Add this instruction to `CLAUDE.md` or `.cursor/rules` so the agent self-checks security changes before finishing:
+
+```markdown
+After modifying HTTP security headers, CSP, CORS, or MCP configs, run the offline gate and only proceed if exit code is 0:
+- `node scripts/seckit-audit.mjs mcp <file> --json --fail-on high`
+- `node scripts/seckit-audit.mjs headers <file|-> --json --fail-on high`
+- `node scripts/seckit-audit.mjs csp-cors <file|-> --json --fail-on high`
+```
+
+### GitHub Actions Step
+
+```yaml
+- uses: actions/setup-node@v4
+  with:
+    node-version: "22"
+- name: SecKit offline security gate
+  run: |
+    node scripts/seckit-audit.mjs mcp ./mcp.json --json --fail-on high
+    node scripts/seckit-audit.mjs headers ./headers.txt --json --fail-on high
+    node scripts/seckit-audit.mjs csp-cors ./headers.txt --json --fail-on high
+```
+
+---
+
 ## Toolkit Overview
 
 | Auditor / Module | Unified CLI Command | Pure Rule Module | Interactive Web UI (Zero Upload) |
