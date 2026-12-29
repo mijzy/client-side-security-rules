@@ -313,3 +313,50 @@ for (const [cmd, file, expectedExit] of coreCases) {
     "OK headers status gating -> not_measured, 520-526, and error excluded from pass count (passCount=1/5)"
   );
 }
+
+// 4. Adversarial MCP config negative regression checks (secrets, unpinned npx -y, broad mounts, http:// + 0.0.0.0)
+{
+  const advRes = runAudit([
+    "mcp",
+    "examples/mcp-adversarial.jsonc",
+    "--json",
+    "--fail-on",
+    "high",
+  ]);
+  assert.equal(advRes.status, 1, `Expected mcp-adversarial.jsonc to exit 1, got ${advRes.status}`);
+  const report = JSON.parse(advRes.stdout);
+  assert.equal(report.passed, false);
+  assert.equal(report.exitCode, 1);
+
+  const findingById = new Map(report.findings.map((f) => [f.id, f]));
+  const expectedRules = [
+    ["secret-env-local-files-OPENAI_API_KEY", "critical"],
+    ["secret-header-remote-sse-Authorization", "critical"],
+    ["fs-broad-local-files-1", "high"],
+    ["fs-broad-local-files-2", "high"],
+    ["transport-wildcard-bind-remote-sse", "high"],
+    ["transport-http-remote-sse", "high"],
+    ["supply-npx-unpinned-local-files", "medium"],
+  ];
+
+  for (const [ruleId, expectedSeverity] of expectedRules) {
+    const hit = findingById.get(ruleId);
+    assert.ok(hit, `Expected adversarial MCP finding "${ruleId}" to trigger`);
+    assert.equal(hit.severity, expectedSeverity, `Expected "${ruleId}" severity "${expectedSeverity}"`);
+  }
+
+  // Server inventory must flag unpinned package and never leak raw secret values
+  const localFilesInv = report.servers.find((s) => s.name === "local-files");
+  assert.ok(localFilesInv && localFilesInv.hasUnpinnedWarning === true);
+  const serializedServers = JSON.stringify(report.servers);
+  assert.equal(serializedServers.includes("sk-proj-demo"), false);
+  assert.equal(serializedServers.includes("sk-live-demo"), false);
+
+  // Confirm 0/1/2 exit-code contract: missing file exits 2
+  const missingRes = runAudit(["mcp", "examples/does-not-exist-adversarial.json"]);
+  assert.equal(missingRes.status, 2);
+
+  console.log(
+    "OK mcp examples/mcp-adversarial.jsonc -> secrets, unpinned npx -y, / & ~/.ssh mounts, http://0.0.0.0 blocked (exit 1)"
+  );
+}
