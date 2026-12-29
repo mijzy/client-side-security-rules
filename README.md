@@ -101,6 +101,10 @@ node scripts/seckit-audit.mjs headers examples/headers-risky.txt --baseline .sec
 node scripts/seckit-audit.mjs headers examples/headers-risky.txt --baseline .seckit-baseline.json --fail-on high
 ```
 
+### Regression Fixtures
+
+- **[`examples/mcp-adversarial.jsonc`](./examples/mcp-adversarial.jsonc)** — Adversarial negative MCP fixture (plaintext secrets/tokens, unpinned `npx -y`, `/` & `~/.ssh` mounts, `http://0.0.0.0`, zero secret echoing in `servers[]`). Verify locally (expects exit `1`): `node scripts/seckit-audit.mjs mcp examples/mcp-adversarial.jsonc --json`
+
 ### GitHub Actions CI Gate
 
 See the ready-to-copy, `--baseline`-enabled PR workflow template in **[`examples/github-actions-seckit-audit.yml`](./examples/github-actions-seckit-audit.yml)** (auto-detects optional `.seckit/baselines/*.json` files for incremental gating; see also this repo's own CI check in [`.github/workflows/examples.yml`](./.github/workflows/examples.yml)):
