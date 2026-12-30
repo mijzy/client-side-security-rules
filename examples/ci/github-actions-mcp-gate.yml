@@ -1,0 +1,42 @@
+# Minimal copy-ready GitHub Actions MCP gate: save as `.github/workflows/seckit-mcp-gate.yml`.
+# Runs deterministic offline MCP config checks and respects exit codes 0 (pass), 1 (fail), 2 (error).
+
+name: SecKit MCP Gate
+
+on:
+  pull_request:
+    paths:
+      - "mcp.json"
+      - ".cursor/mcp.json"
+      - ".vscode/mcp.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mcp-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout SecKit client-side-security-rules
+        uses: actions/checkout@v4
+        with:
+          repository: mijzy/client-side-security-rules
+          ref: v0.1.5
+          path: .seckit-rules
+
+      - name: Setup Node.js 22 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run deterministic MCP security gate
+        run: |
+          CONFIG_FILE="${MCP_CONFIG_PATH:-mcp.json}"
+          if [ ! -f "$CONFIG_FILE" ] && [ -f ".cursor/mcp.json" ]; then
+            CONFIG_FILE=".cursor/mcp.json"
+          fi
+          node .seckit-rules/scripts/seckit-audit.mjs mcp "$CONFIG_FILE" --json --fail-on high
